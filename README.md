@@ -40,20 +40,23 @@ DBの場所はディレクトリ名に依存しません。
 
 ## 構成
 
-このリポジトリ1つで完結します（以前は `agent-project` / `agent-studio` の
-2リポジトリに分かれていましたが、統合済みです）。
+このリポジトリ1つで完結します（以前は `agent_ai`（旧 `agent-project`）と
+`agent-studio` の2リポジトリに分かれていましたが、統合済みです）。
+
+想定している動かし方は次の2台構成です。
 
 ```
-agent-project/   ReActエージェントのコア（LLM呼び出し、ツール、レビュアー）
-Metsuke/         Web GUI、DB、スケジューラ（旧 agent-studio）
+ホスト（例: Windows 11 + GPU）
+  └ LM Studio（OpenAI互換API、:1234）
+ゲストVM（例: VirtualBox + Ubuntu 24.04、NAT）
+  └ Metsuke（API＋Web GUI、:8000）＋ Podman サンドボックス
+      LLM へは http://10.0.2.2:1234/v1 で接続（NATから見たホスト）
 ```
 
-`Metsuke` は `sys.path` 経由で `agent-project` を読み込んで動きます。
-`agent-project` 単体でもCLIから直接エージェントを動かせます（`run.py`）。
+1台のLinuxマシンで LM Studio と Metsuke を両方動かしても構いません
+（その場合はLLMのBase URLを `http://localhost:1234/v1` にします）。
 
-以降の手順では、クローン先のディレクトリ名を `Metsuke` と書きます。
-改名前にクローンした環境では `agent-studio` のままで構いません
-（ディレクトリ名に依存する処理はありません）。
+CLIから直接エージェントを動かすこともできます（`run.py`）。
 
 ## 動作要件
 
@@ -88,32 +91,38 @@ Metsuke/         Web GUI、DB、スケジューラ（旧 agent-studio）
 
 ## セットアップ
 
-```bash
-git clone https://github.com/nekoroko/agent_studio.git
-cd agent_studio
-python3 -m venv .venv
-source .venv/bin/activate   # Windowsは .venv\Scripts\activate
-pip install -r requirements.txt
-```
+以下はすべて Metsuke を動かすマシン（VM構成ならゲストVM）で行います。
 
-### 2. Metsuke
+### 1. 取得と依存のインストール
 
 ```bash
+git clone https://github.com/nekoroko/Metsuke.git
 cd Metsuke
-source ../agent-project/.venv/bin/activate  # venvは共有してOK
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
+
+### 2. 起動
 
 UI は2つあります。同じ SQLite を見るので、両方立ち上げて比べられます。
 
 **React Web UI（推奨）**
 
+Node.js 18 以上が必要です。
+
 ```bash
-cd web && npm install && npm run build && cd ..
+cd web && npm ci && npm run build && cd ..
 python -m api
 ```
 
 ブラウザで `http://localhost:8000` を開きます。
+
+API は全インターフェース（`0.0.0.0`）で待ち受け、**認証はありません**。
+VirtualBox の NAT 構成でホストのブラウザから開く場合は、VMのネットワーク設定で
+ポート転送（ゲスト 8000 → ホスト 8000）を追加し、**ホストIPを `127.0.0.1`** に
+してください。空欄や `0.0.0.0` にすると、同じLAN上の他の端末からも設定を
+書き換えられます。
 
 フロントを触りながら開発する場合は2プロセスに分けます。
 
@@ -129,6 +138,14 @@ streamlit run app_streamlit.py
 ```
 
 ブラウザで `http://localhost:8501` を開きます。
+
+### 2.5 動作確認（任意）
+
+```bash
+pip install pytest httpx
+python -m pytest -q tests          # LLM・Podman不要。モックで全経路を確認
+python verify_run.py               # 実LLMでの通し確認（LM Studio 起動済みで）
+```
 
 ### 3. サンドボックスイメージ（事前準備は不要）
 
@@ -160,13 +177,12 @@ podman build -t agent-studio-sandbox:latest .
     OpenAI互換レイヤーはAnthropic公式が「本番用途には非推奨」としているため、
     Extended Thinking等の機能をフルに使うにはこちらを推奨
 
-設定は `agent_studio.db` に保存され、`agent-project` 側もこのDBを
-参照するため、一度設定すれば両方に反映されます。
+設定は `agent_studio.db` に保存され、Web UI・Streamlit 版・`run.py` /
+`verify_run.py` のすべてが同じDBを参照します。一度設定すれば全部に反映されます。
 
-DBの場所は `paths.py` で一元管理しており、実行時のカレントディレクトリに
-依存しません（`paths.py` と同じディレクトリに置かれます）。
-`agent-project` と `Metsuke` を別ディレクトリに分けて運用する場合は、
-環境変数 `AGENT_STUDIO_DB` で明示的にパスを指定してください。
+DBの場所は `paths.py` で一元管理しており、既定は `~/.local/share/agent-studio/`
+です（実行時のカレントディレクトリに依存しません）。別の場所を使う場合は
+環境変数 `AGENT_STUDIO_DB` でパスを指定してください。
 
 #### ローカルLLMサーバーの選択肢
 
@@ -406,8 +422,10 @@ AI生成コードが実行時に依存を増やせるということは、AI自�
 
 ## ディレクトリ構成
 
+ファイルはすべてリポジトリ直下に並んでいます。以下は役割ごとの分類です。
+
 ```
-agent-project/
+エージェントのコア/
   config.py       LLM接続設定（Local/API切り替え）
   state.py        エージェントの状態定義 + 初期状態ファクトリ
   tools.py        エージェントが使うツール群
@@ -416,8 +434,7 @@ agent-project/
   sandbox.py      Podmanサンドボックス実行
   run.py          CLIから直接実行する場合のエントリポイント
 
-Metsuke/
-  config.py       LLM接続設定（agent-projectと同一内容）
+アプリ（DB・API・UI・スケジューラ）/
   db.py           SQLite（ツール、タスク、スケジュール、実行履歴、設定）
   executor.py     ツール実行・エージェント実行（バックグラウンド対応）
   ai_creator.py   AIによるツール生成・エラー修正
