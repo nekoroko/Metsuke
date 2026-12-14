@@ -317,7 +317,7 @@ function ProfileDialog({
                 <label htmlFor="p-base">Base URL</label>
                 <input
                   id="p-base" className="input mono" value={form.base_url}
-                  placeholder={form.provider === 'local' ? 'http://10.0.2.2:1234/v1' : 'https://api.openai.com/v1'}
+                  placeholder={form.provider === 'local' ? 'http://localhost:1234/v1' : 'https://api.openai.com/v1'}
                   onChange={(e) => setForm({ ...form, base_url: e.target.value })}
                 />
               </div>

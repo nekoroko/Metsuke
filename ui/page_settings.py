@@ -135,16 +135,16 @@ def render():
                               and provider_kind == llm_profiles.KIND_ANTHROPIC)
         base_url = cur.get("base_url", "")
         if needs_base_url:
-            placeholder = ("例: http://10.0.2.2:1234/v1"
+            placeholder = ("例: http://localhost:1234/v1"
                            if provider == llm_profiles.PROVIDER_LOCAL
                            else "例: https://api.openai.com/v1")
             base_url = st.text_input(
                 "Base URL",
-                value=base_url or ("http://10.0.2.2:1234/v1"
+                value=base_url or ("http://localhost:1234/v1"
                                    if provider == llm_profiles.PROVIDER_LOCAL and not editing
                                    else ""),
                 placeholder=placeholder,
-                help=("VM上からホストのLM Studioに接続する場合は http://10.0.2.2:1234/v1"
+                help=("同じマシンなら http://localhost:1234/v1、VirtualBox(NAT)のVMからホストに繋ぐなら http://10.0.2.2:1234/v1"
                       if provider == llm_profiles.PROVIDER_LOCAL else
                       "- AWS Bedrock: Bedrock Access Gateway等のOpenAI互換エンドポイント\n"
                       "- OpenAI本家: https://api.openai.com/v1\n"

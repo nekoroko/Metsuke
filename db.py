@@ -149,7 +149,7 @@ def init_db():
     # デフォルト設定を初期投入（既に存在すれば無視）
     defaults = {
         "llm_provider": "local",  # "local" or "api"
-        "local_base_url": "http://10.0.2.2:1234/v1",
+        "local_base_url": "http://localhost:1234/v1",
         "local_model": "gemma-4-12b-qat",
         "local_api_key": "lm-studio",
         "api_base_url": "",

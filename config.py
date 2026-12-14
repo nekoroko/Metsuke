@@ -83,7 +83,7 @@ def _effective_settings() -> dict:
         settings = {**settings, **llm_profiles.profile_settings(profile)}
     return settings
 
-FALLBACK_LOCAL_BASE_URL = "http://10.0.2.2:1234/v1"
+FALLBACK_LOCAL_BASE_URL = "http://localhost:1234/v1"
 FALLBACK_LOCAL_MODEL = "gemma-4-12b-qat"
 
 # 設定値が空/不正な場合にのみ使われる最終フォールバック（保守的な値）
