@@ -50,6 +50,12 @@ def _startup():
     """DBの初期化とスケジューラの起動。Streamlit 版の app.py と同じ順序。"""
     init_db()
     try:
+        import sandbox
+        if sandbox.sandbox_mode() == sandbox.MODE_NONE:
+            print(f"[api] 警告: {sandbox.DIRECT_MODE_WARNING}")
+    except Exception:
+        pass
+    try:
         import scheduler
         scheduler.start()
         scheduler.load_schedules()

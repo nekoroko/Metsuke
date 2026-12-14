@@ -18,6 +18,7 @@ const SANDBOX_STATE_LABEL: Record<string, string> = {
   missing: 'イメージがまだありません。下の手順で作成してください。',
   user_managed: 'ユーザー管理のイメージが指定されています。自動ビルドの対象外です。',
   unavailable: 'podman が見つからないか、状態を取得できませんでした。',
+  direct: 'METSUKE_SANDBOX=none で起動しています。コンテナを使わずに直接実行するため、通信の遮断やファイルの隔離はありません。VM など使い捨ての環境でだけ使ってください。',
 }
 
 export function HelpPage() {

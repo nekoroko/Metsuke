@@ -135,16 +135,16 @@ def render():
                               and provider_kind == llm_profiles.KIND_ANTHROPIC)
         base_url = cur.get("base_url", "")
         if needs_base_url:
-            placeholder = ("例: http://10.0.2.2:1234/v1"
+            placeholder = ("例: http://localhost:1234/v1"
                            if provider == llm_profiles.PROVIDER_LOCAL
                            else "例: https://api.openai.com/v1")
             base_url = st.text_input(
                 "Base URL",
-                value=base_url or ("http://10.0.2.2:1234/v1"
+                value=base_url or ("http://localhost:1234/v1"
                                    if provider == llm_profiles.PROVIDER_LOCAL and not editing
                                    else ""),
                 placeholder=placeholder,
-                help=("VM上からホストのLM Studioに接続する場合は http://10.0.2.2:1234/v1"
+                help=("同じマシンなら http://localhost:1234/v1、VirtualBox(NAT)のVMからホストに繋ぐなら http://10.0.2.2:1234/v1"
                       if provider == llm_profiles.PROVIDER_LOCAL else
                       "- AWS Bedrock: Bedrock Access Gateway等のOpenAI互換エンドポイント\n"
                       "- OpenAI本家: https://api.openai.com/v1\n"
@@ -338,8 +338,8 @@ def render():
 
         search_provider = st.radio(
             "使用する検索プロバイダ",
-            ["duckduckgo", "tavily", "google", "brave"],
-            index=["duckduckgo", "tavily", "google", "brave"].index(
+            ["duckduckgo", "tavily", "google", "brave", "searxng"],
+            index=["duckduckgo", "tavily", "google", "brave", "searxng"].index(
                 current_settings.get("search_provider", "duckduckgo")
             ),
             format_func=lambda x: {
@@ -347,6 +347,7 @@ def render():
                 "tavily": "🔍 Tavily（AIエージェント向け・無料枠1000件/月）",
                 "google": "🔎 Google Custom Search（無料枠100件/日）",
                 "brave": "🦁 Brave Search（無料枠2000件/月）",
+                "searxng": "🏠 SearXNG（自前の検索サーバー・APIキー不要）",
             }[x],
         )
 
@@ -381,6 +382,14 @@ def render():
                 type="password",
             )
             search_settings_to_save["brave_api_key"] = brave_key.strip()
+
+        elif search_provider == "searxng":
+            searxng_url = st.text_input(
+                "SearXNG URL", value=current_settings.get("searxng_url", ""),
+                placeholder="http://localhost:8888",
+                help="settings.yml の search.formats に json を追加しておいてください",
+            )
+            search_settings_to_save["searxng_url"] = searxng_url.strip()
 
         else:
             st.caption("DuckDuckGoはAPIキー不要ですぐに使えます。")

@@ -52,7 +52,7 @@ class TestMigration(_TempDB):
         # defaults の値（local / LM Studio）がそのまま入っている
         self.assertEqual(p["provider"], "local")
         self.assertEqual(p["model"], "gemma-4-12b-qat")
-        self.assertEqual(p["base_url"], "http://10.0.2.2:1234/v1")
+        self.assertEqual(p["base_url"], "http://localhost:1234/v1")
         self.assertEqual(p["max_output_tokens"], "3000")
         self.assertEqual(db.get_setting("default_llm_profile_id"), p["id"])
 

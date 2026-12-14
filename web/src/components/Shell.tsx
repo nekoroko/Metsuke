@@ -87,9 +87,13 @@ export function Shell({ children }: { children: ReactNode }) {
               <Tag kind="outline">{meta.data?.search_provider ?? '—'}</Tag>
             </Link>
             <Link to="/help/podman" className="tag-link" title="サンドボックスの構築手順">
-              <Tag kind={meta.data?.podman_ok ? 'neutral' : 'accent'}>
-                {meta.data?.podman_ok ? 'Podman OK' : 'Podman 未構築 →'}
-              </Tag>
+              {meta.data?.sandbox_mode === 'direct' ? (
+                <Tag kind="accent">隔離なし（VMのみ）</Tag>
+              ) : (
+                <Tag kind={meta.data?.podman_ok ? 'neutral' : 'accent'}>
+                  {meta.data?.podman_ok ? 'Podman OK' : 'Podman 未構築 →'}
+                </Tag>
+              )}
             </Link>
           </div>
         </div>
