@@ -11,6 +11,7 @@
 #     （パス誤りによる削除など）ため、爆発半径を限定する価値がある
 #   - run_shell だけが無防備に残る状態を避ける
 import subprocess
+import sys
 import tempfile
 import threading
 import os
@@ -37,6 +38,36 @@ IMAGE_LABEL = "agent-studio.tools-hash"
 
 BUILD_TIMEOUT = 900
 
+# --- 実行モード ---
+#
+# 既定は "podman"（すべての実行をコンテナに閉じ込める）。
+#
+# METSUKE_SANDBOX=none を指定すると、コンテナを使わずにこのマシンで直接
+# 実行する。**VM の中など、マシンそのものが使い捨ての隔離環境になっている
+# ときだけ**使うこと。Podman の導入が要らなくなる代わりに、次の制限が
+# すべて無くなる:
+#   - 通信の遮断（エージェントが組んだコードも外へ通信できる）
+#   - ファイルの見える範囲（このユーザーが読めるものは全部読める。設定DBも含む）
+#   - 読み取り専用のルートFS・メモリ/プロセス数の上限
+# 残るのはタイムアウトと、作業ディレクトリを cwd にすることだけ。
+#
+# 画面や API からは切り替えられない（環境変数だけ）。API には認証が無いので、
+# 画面から隔離を外せる作りにすると、LAN 上の誰かが外せることになるため。
+MODE_PODMAN = "podman"
+MODE_NONE = "none"
+
+
+def sandbox_mode() -> str:
+    """現在の実行モード。毎回環境変数を読む（テストで切り替えられるように）。"""
+    value = (os.environ.get("METSUKE_SANDBOX") or "").strip().lower()
+    return MODE_NONE if value == MODE_NONE else MODE_PODMAN
+
+
+DIRECT_MODE_WARNING = (
+    "METSUKE_SANDBOX=none: コンテナを使わずにこのマシンで直接実行しています。"
+    "通信の遮断・ファイルの隔離はありません。VM など使い捨ての環境でだけ使ってください。"
+)
+
 # 複数のプレビューが同時に走ったときに、ビルドが二重起動しないようにする
 _build_lock = threading.Lock()
 
@@ -60,6 +91,7 @@ SANDBOX_ENV_KEYS = {
     "google_api_key": "GOOGLE_API_KEY",
     "google_cse_id": "GOOGLE_CSE_ID",
     "brave_api_key": "BRAVE_API_KEY",
+    "searxng_url": "SEARXNG_URL",
 }
 
 # 実行経路ごとの権限。どこまで許すかをここに集約する。
@@ -111,6 +143,10 @@ def ensure_sandbox_image(force: bool = False) -> dict:
 
     戻り値: {"ok": bool, "built": bool, "message": str}
     """
+    if sandbox_mode() == MODE_NONE:
+        # 直接実行モードではイメージを使わない
+        return {"ok": True, "built": False, "message": ""}
+
     if _IMAGE_IS_USER_MANAGED and not force:
         # ユーザー管理のイメージには触れない
         return {"ok": True, "built": False, "message": ""}
@@ -160,7 +196,10 @@ def image_status() -> dict:
     UI表示用。イメージの状態を返す。
       state: "ready"（最新） / "stale"（再ビルド要） / "missing"（未ビルド）
              / "user_managed"（ユーザー管理のため対象外）
+             / "direct"（METSUKE_SANDBOX=none。コンテナを使わない）
     """
+    if sandbox_mode() == MODE_NONE:
+        return {"state": "direct", "image": "", "warning": DIRECT_MODE_WARNING}
     if _IMAGE_IS_USER_MANAGED:
         return {"state": "user_managed", "image": SANDBOX_IMAGE}
 
@@ -318,12 +357,63 @@ def _build_podman_args(container_argv: list, network: bool,
     return args
 
 
+def _direct_env(env: dict) -> dict:
+    """
+    直接実行モードで子プロセスに渡す環境変数。
+
+    ホストの環境変数をそのまま継がない（LLM の API キーなどを環境変数で
+    渡している人がいると、生成コードから見えるため）。コンテナ版と同じく、
+    必要なものだけを渡す。
+    """
+    base = {
+        "PATH": os.path.dirname(sys.executable) + os.pathsep
+                + os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": WORKSPACE,
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "PYTHONIOENCODING": "utf-8",
+        "TMPDIR": "/tmp",
+    }
+    base.update(env or {})
+    return base
+
+
+def _run_direct(container_argv: list, timeout: int, env: dict) -> dict:
+    """
+    METSUKE_SANDBOX=none のときの実行。コンテナの代わりにこのマシンで動かす。
+
+    コンテナ内のパス（/tmp/agent_workspace）はホストでも同じ場所なので、
+    引数はそのまま使える。python3 だけは、ツール用ライブラリが入っている
+    Metsuke 自身の Python（venv）に置き換える。
+    """
+    argv = list(container_argv)
+    if argv and argv[0] == "python3":
+        argv[0] = sys.executable
+    os.makedirs(WORKSPACE, exist_ok=True)
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                                cwd=WORKSPACE, env=_direct_env(env))
+    except subprocess.TimeoutExpired:
+        return {"success": False, "stdout": "", "stderr": f"タイムアウト（{timeout}秒）"}
+    except FileNotFoundError as e:
+        return {"success": False, "stdout": "", "stderr": f"実行できませんでした: {e}"}
+    return {
+        "success": result.returncode == 0,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "returncode": result.returncode,
+    }
+
+
 def _run_in_container(container_argv: list, timeout: int, network: bool,
                       writable_workspace: bool, env: dict, extra_mounts: list) -> dict:
     """
     コンテナ内で任意のコマンドを実行する共通処理。
     Pythonコード実行もシェル実行もここを通る。
+    METSUKE_SANDBOX=none のときはコンテナを使わずに直接実行する。
     """
+    if sandbox_mode() == MODE_NONE:
+        return _run_direct(container_argv, timeout=timeout, env=env)
+
     # 初回、および requirements-tools.txt 変更後は、ここで自動ビルドが走る
     ensured = ensure_sandbox_image()
     if not ensured["ok"]:

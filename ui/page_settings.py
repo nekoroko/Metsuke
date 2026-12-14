@@ -338,8 +338,8 @@ def render():
 
         search_provider = st.radio(
             "使用する検索プロバイダ",
-            ["duckduckgo", "tavily", "google", "brave"],
-            index=["duckduckgo", "tavily", "google", "brave"].index(
+            ["duckduckgo", "tavily", "google", "brave", "searxng"],
+            index=["duckduckgo", "tavily", "google", "brave", "searxng"].index(
                 current_settings.get("search_provider", "duckduckgo")
             ),
             format_func=lambda x: {
@@ -347,6 +347,7 @@ def render():
                 "tavily": "🔍 Tavily（AIエージェント向け・無料枠1000件/月）",
                 "google": "🔎 Google Custom Search（無料枠100件/日）",
                 "brave": "🦁 Brave Search（無料枠2000件/月）",
+                "searxng": "🏠 SearXNG（自前の検索サーバー・APIキー不要）",
             }[x],
         )
 
@@ -381,6 +382,14 @@ def render():
                 type="password",
             )
             search_settings_to_save["brave_api_key"] = brave_key.strip()
+
+        elif search_provider == "searxng":
+            searxng_url = st.text_input(
+                "SearXNG URL", value=current_settings.get("searxng_url", ""),
+                placeholder="http://localhost:8888",
+                help="settings.yml の search.formats に json を追加しておいてください",
+            )
+            search_settings_to_save["searxng_url"] = searxng_url.strip()
 
         else:
             st.caption("DuckDuckGoはAPIキー不要ですぐに使えます。")

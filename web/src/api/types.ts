@@ -144,6 +144,8 @@ export interface Meta {
   default_graph_kind: string
   search_provider: string
   podman_ok: boolean
+  /** direct = METSUKE_SANDBOX=none（コンテナを使わず直接実行） */
+  sandbox_mode?: 'podman' | 'direct'
   /** ready / stale / missing / user_managed / unavailable（sandbox.image_status） */
   sandbox_state: string
 }

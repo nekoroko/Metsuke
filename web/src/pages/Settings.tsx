@@ -466,7 +466,13 @@ const PROVIDERS = [
   { key: 'tavily', label: 'Tavily', fields: ['tavily_api_key'] },
   { key: 'google', label: 'Google CSE', fields: ['google_api_key', 'google_cse_id'] },
   { key: 'brave', label: 'Brave', fields: ['brave_api_key'] },
+  { key: 'searxng', label: 'SearXNG（自前の検索サーバー）', fields: ['searxng_url'] },
 ]
+
+// 秘密ではない設定（URL など）。入力欄を伏せず、今の値をそのまま見せる
+const PLAIN_FIELDS: Record<string, string> = {
+  searxng_url: 'http://localhost:8888',
+}
 
 function SearchSection() {
   const settings = useSettings()
@@ -516,12 +522,21 @@ function SearchSection() {
               Google CSE は 2026年時点で新規受付を終了しています。既存のキーがある場合のみ使えます。
             </div>
           )}
+          {provider === 'searxng' && (
+            <div className="notice">
+              SearXNG の settings.yml で search.formats に json を追加しておいてください（既定は html のみで、そのままだと 403 になります）。
+            </div>
+          )}
           {(current?.fields ?? []).map((f) => (
             <div className="field" key={f}>
               <label htmlFor={f}>{f}</label>
               <input
-                id={f} className="input" type="password"
-                placeholder={settings.data?.[f] ? '登録済み（変更する場合のみ入力）' : ''}
+                id={f} className="input" type={f in PLAIN_FIELDS ? 'text' : 'password'}
+                placeholder={
+                  f in PLAIN_FIELDS
+                    ? (settings.data?.[f] || PLAIN_FIELDS[f])
+                    : (settings.data?.[f] ? '登録済み（変更する場合のみ入力）' : '')
+                }
                 value={values[f] ?? ''}
                 onChange={(e) => setValues({ ...values, [f]: e.target.value })}
               />

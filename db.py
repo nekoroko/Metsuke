@@ -156,11 +156,12 @@ def init_db():
         "api_model": "",
         "api_key": "",
         # 検索プロバイダ設定（デフォルトはAPIキー不要のDuckDuckGo）
-        "search_provider": "duckduckgo",  # "duckduckgo" | "tavily" | "google" | "brave"
+        "search_provider": "duckduckgo",  # "duckduckgo" | "tavily" | "google" | "brave" | "searxng"
         "tavily_api_key": "",
         "google_api_key": "",
         "google_cse_id": "",
         "brave_api_key": "",
+        "searxng_url": "",        # 例: http://localhost:8888（自前の SearXNG）
         # Thinking/Reasoning制御（デフォルトは無効化=高速・省トークン）
         "disable_thinking": "true",
         # APIプロバイダの種別。"openai_compatible" または "anthropic"

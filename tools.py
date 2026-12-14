@@ -3,6 +3,7 @@ import os
 import re
 import json
 import sqlite3
+import urllib.error
 import urllib.request
 import urllib.parse
 from html.parser import HTMLParser
@@ -263,6 +264,40 @@ def _search_brave(query: str, api_key: str) -> str:
         return f"検索エラー（Brave）: {e}"
 
 
+def _search_searxng(query: str, base_url: str) -> str:
+    """
+    SearXNG（自前で立てる検索サーバー）で検索する。APIキーは不要。
+
+    JSON 形式の応答を使うため、SearXNG 側の settings.yml で
+    search.formats に json を入れておく必要がある（既定は html のみ）。
+    入っていないと 403 が返るので、その旨をエラーに書く。
+    """
+    try:
+        params = urllib.parse.urlencode({"q": query, "format": "json"})
+        url = base_url.rstrip("/") + "/search?" + params
+        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        results = []
+        for r in data.get("results", [])[:3]:
+            snippet = (r.get("content", "") or "")[:250]
+            results.append(
+                f"タイトル: {r.get('title', '')}\n"
+                f"URL: {r.get('url', '')}\n"
+                f"概要: {snippet}"
+            )
+        if results:
+            return "\n---\n".join(results)
+        return "検索結果が見つかりませんでした。"
+    except urllib.error.HTTPError as e:
+        if e.code == 403:
+            return ("検索エラー（SearXNG）: 403。SearXNG の settings.yml で "
+                    "search.formats に json を追加してください。")
+        return f"検索エラー（SearXNG）: {e}"
+    except Exception as e:
+        return f"検索エラー（SearXNG）: {e}"
+
+
 def web_search(query: str) -> str:
     """
     Web検索を実行する。
@@ -288,6 +323,11 @@ def web_search(query: str) -> str:
         api_key = settings.get("brave_api_key", "").strip()
         if api_key:
             return _search_brave(query, api_key)
+
+    elif provider == "searxng":
+        base_url = settings.get("searxng_url", "").strip()
+        if base_url:
+            return _search_searxng(query, base_url)
 
     return _search_duckduckgo(query)
 

@@ -47,6 +47,22 @@ LLMに任せず、数値と単位を機械的に照合しています（経緯�
 
 ローカルLLMの目安: VRAM 8GB以上、Context Length 8192 以上、8B〜12B程度の指示調整済みモデル。
 
+## 構成の選び方
+
+AIが書いたコードを、何で隔離して動かすかで4通りあります。
+
+| 構成 | 隔離 | 導入の手間 | 状態 |
+|---|---|---|---|
+| **Windows + VM（VirtualBox）+ Podman** | VM と Podman の二重 | 中 | **動作確認済み** |
+| Windows + Podman Desktop | Podman（中で WSL2 を使う） | 中 | 未確認 |
+| VM のみ（Podman 無し） | VM | 小 | 未確認。`METSUKE_SANDBOX=none` で起動 |
+| Linux + Podman | Podman | 小 | 未確認 |
+
+LLM はどの構成でも、同じマシンでも別のマシン（推論サーバー）でも構いません。
+「VM のみ」は、VM そのものを使い捨ての隔離環境として扱う構成です。
+コンテナを使わない分、**通信の遮断やファイルの隔離が無くなる**ので、ホストのPCでは
+使わないでください（詳しくは [docs/setup.md](docs/setup.md#vm-のみで動かすpodman-無し)）。
+
 ## はじめかた
 
 Ubuntu（WSL2 / VM を含む）の場合:
@@ -66,7 +82,8 @@ python -m api
 
 - 初めてコードを実行するとき、コンテナのイメージを自動でビルドします（数分、ネットワークが必要）
 - VM の中で動かしてホストのブラウザから開く場合は [docs/setup.md](docs/setup.md#vmvirtualboxの中で動かす場合) を参照してください
-- 検索はAPIキー無しの DuckDuckGo で動きます。Tavily / Brave のキーを入れると精度が上がります
+- 検索はAPIキー無しの DuckDuckGo で動きます。Tavily / Brave のキーを入れるか、
+  自前の [SearXNG](https://docs.searxng.org/) を指定すると精度が上がります
 
 ## 画面構成
 

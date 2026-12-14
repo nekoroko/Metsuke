@@ -129,6 +129,52 @@ VirtualBox の NAT からホストの LM Studio に繋ぐ場合、LLMの Base UR
 `http://10.0.2.2:1234/v1` です（NATから見たホスト）。LM Studio 側で
 「Serve on Local Network」をONにする必要がある場合があります。
 
+## VM のみで動かす（Podman 無し）
+
+VM そのものを隔離環境として使い、Podman を入れずに動かす構成です。
+
+```bash
+pip install -r requirements-tools.txt      # ツールが使うライブラリを venv に入れる
+METSUKE_SANDBOX=none HOST=0.0.0.0 python -m api
+```
+
+コンテナの代わりに Metsuke 自身の Python で直接実行します。**次の制限が無くなります。**
+
+| | Podman あり | `METSUKE_SANDBOX=none` |
+|---|---|---|
+| エージェントが組んだコードの通信遮断 | あり | **なし** |
+| 見えるファイルの範囲 | 作業ディレクトリと指定したマウントだけ | **このユーザーが読めるもの全部**（設定DBを含む） |
+| メモリ・プロセス数の上限 | あり | なし |
+| タイムアウト | あり | あり |
+| ホストの環境変数 | 渡さない | 渡さない（検索キーなど必要なものだけ渡す） |
+
+- 切り替えは環境変数だけです。API に認証が無いため、画面から隔離を外せる作りにはしていません
+- 有効になっていると、画面のサイドバーに「隔離なし（VMのみ）」と出て、起動時のログにも警告が出ます
+- 「サンドボックスのファイルアクセス」の追加マウントは使われません（そのままのパスで読めるため）
+- VM のスナップショットを取っておき、壊れたら戻せるようにしておくことを勧めます
+
+## SearXNG（自前の検索サーバー）を使う
+
+[SearXNG](https://docs.searxng.org/) は自分で立てられる検索サーバーで、
+複数の検索エンジンにまとめて問い合わせて結果を返します。APIキーは要りません。
+
+```bash
+podman run -d --name searxng -p 8888:8080 docker.io/searxng/searxng
+```
+
+Metsuke は JSON 形式で結果を受け取るので、SearXNG の `settings.yml` で
+`search.formats` に `json` を追加してください（既定は `html` のみで、そのままだと 403 になります）。
+
+```yaml
+search:
+  formats:
+    - html
+    - json
+```
+
+設定 → 検索 で「SearXNG」を選び、URL（例: `http://localhost:8888`）を入れます。
+社内に1台置けば、外部へ出る検索の通信をそのサーバー1台にまとめられます。
+
 ## 開発時の起動
 
 フロントを触りながら開発する場合は2プロセスに分けます。
