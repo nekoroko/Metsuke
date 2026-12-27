@@ -58,6 +58,8 @@ python -m api
    - モデル名: LM Studio に表示されている名前
 3. 追加した行の「テスト」を押し、「✓ OK」と出たら「既定に」を押します
 
+<img src="docs/images/add-model.png" alt="モデルを追加する画面。接続先はローカルLLM、Base URL は http://localhost:1234/v1" width="480">
+
 ### 2. ファイルを置く
 
 ツールから見えるのは、作業フォルダ `/tmp/agent_workspace` の中だけです。処理したいファイルをここに置きます。
@@ -85,6 +87,8 @@ cp examples/sales.csv /tmp/agent_workspace/
 
 サンプルでは、金額の合わない行が2つ見つかり、正しい合計は 50,110 になります。
 
+![プレビュー実行の結果。金額の合わない2行と、商品別の売上が出ている](docs/images/preview.png)
+
 > [!IMPORTANT]
 > 保存したツールには通信が許可されます。外にデータを送る処理が無いか、保存する前にコードを確かめてください。
 
@@ -101,6 +105,8 @@ cp examples/sales.csv /tmp/agent_workspace/
 | `0 9 * * *` | 毎日 9:00 |
 | `0 9 * * mon-fri` | 平日 9:00 |
 | `*/30 * * * *` | 30分ごと |
+
+![スケジュールの画面。毎週月曜の9時に動くように登録したところ](docs/images/schedule.png)
 
 曜日は `mon` のような英字で書いてください（数字だと、一般的な cron と曜日が1日ずれます）。
 スケジュールは Metsuke を起動している間だけ動きます。ブラウザは閉じて構いません。
