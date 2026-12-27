@@ -9,7 +9,7 @@ AIが書いたコードを、何で隔離して動かすかで5通りありま�
 | 構成 | 隔離 | 導入の手間 | 状態 |
 |---|---|---|---|
 | **Windows + VM（VirtualBox）+ Podman** | VM と Podman の二重 | 中 | **動作確認済み** |
-| Windows + Podman Desktop | Podman（中で WSL2 を使う） | 中 | 未確認 |
+| Windows + Podman Desktop | Podman（中で WSL2 を使う） | 中 | 未確認（[分かっていること](#windows-に直接入れる場合vm-無し)） |
 | VM のみ（Podman 無し） | VM | 小 | 未確認。`METSUKE_SANDBOX=none` で起動 |
 | Linux + Podman | Podman | 小 | 未確認 |
 | macOS + Podman Desktop | Podman（中で VM を使う） | 中 | 一部確認。Intel Mac で、ツールの生成と実行、エージェントの実行を確認（スケジュール実行は未確認）。Intel Mac には注意点あり（下記） |
@@ -236,9 +236,30 @@ pip install -r requirements.txt
 LAN 経由でつなぐか、クラウドの API を使ってください。LAN 経由の場合、推論サーバー側で
 「Serve on Local Network」などの設定が要ります。
 
+## Windows に直接入れる場合（VM 無し）
+
+**この構成は、まだ実機で動かしていません。** 以下は、コードと Podman のドキュメントから分かる範囲です。
+
+Metsuke と Python は Windows の上で動き、AIが書いたコードだけが Podman（中は WSL2）のコンテナで動きます。
+
+- 作業フォルダの既定 `/tmp/agent_workspace` は、Windows では**起動したドライブの直下**になります。
+  C ドライブから起動したなら `C:\tmp\agent_workspace` です。フォルダは最初の実行時に自動で作られます
+- コンテナの中から見えるパスは、どの OS でも `/tmp/agent_workspace` です。ツールのコードは変わりません
+- `podman run -v` には `C:\tmp\agent_workspace:/tmp/agent_workspace` の形で渡します。
+  Windows のパスをそのまま渡せることは [Podman の Windows 向け説明](https://github.com/containers/podman/blob/main/docs/tutorials/podman-for-windows.md)にあります
+
+場所を決めておきたい場合は、起動する前に PowerShell で指定します。
+
+```powershell
+$env:METSUKE_WORKSPACE = "$HOME\metsuke-workspace"
+python -m api
+```
+
+動いた、動かなかったという報告は [Issue](https://github.com/nekoroko/Metsuke/issues) にもらえると助かります。
+
 ## 作業フォルダの場所を変える
 
-既定の作業フォルダは `/tmp/agent_workspace` です。環境変数で別の場所にできます。
+既定の作業フォルダは `/tmp/agent_workspace` です（Windows に直接入れた場合は[上の節](#windows-に直接入れる場合vm-無し)）。環境変数で別の場所にできます。
 コンテナの中から見えるパスは `/tmp/agent_workspace` のままなので、ツールのコードは変えなくて構いません。
 
 ```bash

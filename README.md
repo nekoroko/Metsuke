@@ -67,6 +67,9 @@ mkdir -p /tmp/agent_workspace
 cp examples/sales.csv /tmp/agent_workspace/
 ```
 
+これは Linux と Mac の場合です。VM を使わず Windows に直接入れると、`C:\tmp\agent_workspace` のような場所になります
+（[Windows の場合](docs/setup.md#windows-に直接入れる場合vm-無し)。この構成は動作未確認）。
+
 `/tmp` は再起動で消えることがあります。続けて使うなら、
 [作業フォルダの場所を変えておく](docs/setup.md#作業フォルダの場所を変える)のが安全です。
 
