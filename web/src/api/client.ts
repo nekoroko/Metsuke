@@ -155,19 +155,31 @@ export async function streamPost(
   for (;;) {
     const { done, value } = await reader.read()
     if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    // SSE は空行でイベント区切り
+    // SSE の改行は CRLF / LF / CR のどれでもよい（sse-starlette の既定は CRLF）。
+    // 以前は '\n\n' でだけ区切っていたため、CRLF だとイベントが1つも
+    // 取り出せず、生成しても画面に何も出なかった。LF にそろえてから区切る。
+    buffer = (buffer + decoder.decode(value, { stream: true }))
+      .replace(/\r\n/g, '\n').replace(/\r/g, '\n')
     const chunks = buffer.split('\n\n')
     buffer = chunks.pop() ?? ''
-    for (const chunk of chunks) {
-      for (const line of chunk.split('\n')) {
-        if (!line.startsWith('data:')) continue
-        try {
-          onEvent(JSON.parse(line.slice(5).trim()))
-        } catch {
-          /* 壊れた行は捨てる */
-        }
-      }
-    }
+    for (const chunk of chunks) dispatchSseChunk(chunk, onEvent)
+  }
+  // 末尾に空行が無いまま閉じた場合も、残りを1イベントとして扱う
+  buffer = (buffer + decoder.decode()).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  if (buffer.trim()) dispatchSseChunk(buffer, onEvent)
+}
+
+/** SSE のイベント1つ分（空行で区切られた塊）から data を取り出して渡す。 */
+export function dispatchSseChunk(chunk: string, onEvent: (e: Record<string, unknown>) => void): void {
+  // data: 行が複数あれば改行でつなぐ（SSE の仕様）
+  const data = chunk.split('\n')
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).replace(/^ /, ''))
+    .join('\n')
+  if (!data) return
+  try {
+    onEvent(JSON.parse(data))
+  } catch {
+    /* 壊れたイベントは捨てる */
   }
 }
