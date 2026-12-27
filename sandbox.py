@@ -10,6 +10,7 @@
 #   - 人間のレビューは万能ではなく、検証済みコードにもバグはあり得る
 #     （パス誤りによる削除など）ため、爆発半径を限定する価値がある
 #   - run_shell だけが無防備に残る状態を避ける
+import re
 import subprocess
 import sys
 import tempfile
@@ -77,6 +78,11 @@ DIRECT_MODE_WARNING = (
     "通信の遮断・ファイルの隔離はありません。VM など使い捨ての環境でだけ使ってください。"
 )
 
+# 子プロセスの出力の読み方。コンテナの中の出力は UTF-8 なので、文字コードを固定する。
+# 指定しないとホスト側の既定が使われ、日本語版 Windows（cp932）では
+# 日本語の出力が文字化けするか、読み取り自体が失敗する。
+_TEXT = {"text": True, "encoding": "utf-8", "errors": "replace"}
+
 # 複数のプレビューが同時に走ったときに、ビルドが二重起動しないようにする
 _build_lock = threading.Lock()
 
@@ -129,7 +135,7 @@ def _image_tools_hash() -> str | None:
         result = subprocess.run(
             ["podman", "image", "inspect", "--format",
              f'{{{{index .Config.Labels "{IMAGE_LABEL}"}}}}', SANDBOX_IMAGE],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, **_TEXT, timeout=30,
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
         return None
@@ -177,7 +183,7 @@ def ensure_sandbox_image(force: bool = False) -> dict:
                     "--label", f"{IMAGE_LABEL}={want}",
                     BASE_DIR,
                 ],
-                capture_output=True, text=True, timeout=BUILD_TIMEOUT,
+                capture_output=True, **_TEXT, timeout=BUILD_TIMEOUT,
             )
         except subprocess.TimeoutExpired:
             return {"ok": False, "built": False,
@@ -300,7 +306,11 @@ def _parse_mount_lines(text: str):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        parts = [p.strip() for p in line.split(":")]
+        # 先頭の "C:\data" のコロンはドライブ名なので、区切りとして数えない
+        drive = re.match(r"[A-Za-z]:(?=[\\/])", line)
+        prefix = drive.group(0) if drive else ""
+        parts = [p.strip() for p in line[len(prefix):].split(":")]
+        parts[0] = prefix + parts[0]
         host = parts[0]
         if not host:
             continue
@@ -415,7 +425,7 @@ def _run_direct(container_argv: list, timeout: int, env: dict) -> dict:
                 for a in argv]
     os.makedirs(HOST_WORKSPACE, exist_ok=True)
     try:
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+        result = subprocess.run(argv, capture_output=True, **_TEXT, timeout=timeout,
                                 cwd=HOST_WORKSPACE, env=_direct_env(env))
     except subprocess.TimeoutExpired:
         return {"success": False, "stdout": "", "stderr": f"タイムアウト（{timeout}秒）"}
@@ -453,7 +463,7 @@ def _run_in_container(container_argv: list, timeout: int, network: bool,
     )
 
     try:
-        result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run(args, capture_output=True, **_TEXT, timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"success": False, "stdout": "", "stderr": f"タイムアウト（{timeout}秒）"}
     except FileNotFoundError:

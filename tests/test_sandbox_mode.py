@@ -154,6 +154,22 @@ class TestHostWorkspace(unittest.TestCase):
         self.assertTrue(r["success"], r)
         self.assertEqual(os.path.realpath(r["stdout"].strip()), os.path.realpath(self.dir))
 
+    def test_output_is_read_as_utf8_regardless_of_locale(self):
+        # 日本語版 Windows の既定は cp932 で、コンテナの UTF-8 出力を読めない
+        done = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.dict(os.environ, {"METSUKE_SANDBOX": ""}), \
+             mock.patch.object(sandbox, "ensure_sandbox_image", return_value={"ok": True}), \
+             mock.patch.object(sandbox, "configured_mounts", return_value=[]), \
+             mock.patch.object(sandbox.subprocess, "run", return_value=done) as run:
+            sandbox.execute_in_sandbox("print(1)")
+        self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
+
+    def test_extra_mount_accepts_windows_drive(self):
+        got = sandbox.parse_mounts("C:\\data\\logs:/data:rw\nD:/in:/in\n/var/log:/logs:ro")
+        self.assertEqual(got, [("C:\\data\\logs", "/data", "rw"),
+                               ("D:/in", "/in", "ro"),
+                               ("/var/log", "/logs", "ro")])
+
 
 def _response(payload: dict):
     body = io.BytesIO(json.dumps(payload).encode("utf-8"))
