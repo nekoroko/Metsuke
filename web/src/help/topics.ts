@@ -33,7 +33,8 @@ ${BRAND_DESCRIPTION}
 実行し、結果をまとめて返します。cron を登録しておけば定期的に走ります。
 
 **データを外に出さない**ことを前提に作っています。ローカルLLM だけで
-使う構成なら、外へ出る通信は Web 検索だけです。
+使う構成なら、外へ出るのはエージェントの Web 検索・ページ取得と、
+保存したツールの通信だけです。検索は **設定 › 検索** の「使わない」で止められます。
 
 ## 名前の由来
 
@@ -89,8 +90,8 @@ ${BRAND_NAME} に変えて、データの互換性は保っています。
 sudo apt install podman
 
 # macOS
-brew install podman
-podman machine init && podman machine start
+# Podman Desktop のインストーラーを使う（Intel Mac では brew の podman は入らない）
+# https://podman-desktop.io/downloads/macos
 \`\`\`
 
 入ったか確認します。
@@ -234,7 +235,6 @@ APIキーは \`agent_studio.db\` に**平文で保存**されます（\`.gitigno
 
 ## どこで指定するか
 
-- **設定 › グラフ** … 全体の既定
 - **タスクの編集画面** … そのタスクの既定
 - **⌘K ランチャー** … 今回だけ（\`⌘E\` で切り替え）
 

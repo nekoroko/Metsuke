@@ -1,6 +1,29 @@
 # セットアップの詳細
 
-README の「はじめかた」より詳しい設定の説明。
+README の「入れ方」より詳しい設定の説明。
+
+## 環境ごとの構成
+
+AIが書いたコードを、何で隔離して動かすかで5通りあります。
+
+| 構成 | 隔離 | 導入の手間 | 状態 |
+|---|---|---|---|
+| **Windows + VM（VirtualBox）+ Podman** | VM と Podman の二重 | 中 | **動作確認済み** |
+| Windows + Podman Desktop | Podman（中で WSL2 を使う） | 中 | 未確認 |
+| VM のみ（Podman 無し） | VM | 小 | 未確認。`METSUKE_SANDBOX=none` で起動 |
+| Linux + Podman | Podman | 小 | 未確認 |
+| macOS + Podman Desktop | Podman（中で VM を使う） | 中 | 一部確認。Intel Mac で、ツールの生成と実行を確認（スケジュール実行などは未確認）。Intel Mac には注意点あり（下記） |
+
+LLM はどの構成でも、同じマシンでも別のマシン（推論サーバー）でも構いません。
+**Intel Mac の場合**: LM Studio は Intel Mac に対応していません（Apple Silicon のみ）。
+LLM は別のマシンの推論サーバー（Windows の LM Studio など）に LAN 経由でつなぐか、
+クラウドの API を使ってください。また、Podman 6 は Intel Mac に対応しておらず、
+Podman Desktop が Intel Mac 向けに Podman 5 を同梱するのは 2027年6月第2週ごろまでの予定です。
+Homebrew の `podman` は Intel Mac では入りません。詳しくは [docs/setup.md](#macos-で動かす場合)。
+
+「VM のみ」は、VM そのものを使い捨ての隔離環境として扱う構成です。
+コンテナを使わない分、**通信の遮断やファイルの隔離が無くなる**ので、ホストのPCでは
+使わないでください（詳しくは [docs/setup.md](#vm-のみで動かすpodman-無し)）。
 
 ## LLM接続設定
 
@@ -160,7 +183,7 @@ METSUKE_SANDBOX=none HOST=0.0.0.0 python -m api
 
 ## macOS で動かす場合
 
-macOS での Metsuke 本体の動作は**まだ確認していません**。分かっている注意点を書いておきます。
+Intel Mac で、ツールの生成と実行までを確認しています。スケジュール実行などは未確認です。
 
 ### Podman
 
@@ -195,7 +218,7 @@ mkdir -p ~/metsuke-workspace
 METSUKE_WORKSPACE=~/metsuke-workspace python -m api
 ```
 
-### Python
+### Python（macOS）
 
 macOS 付属や Anaconda の `python3` が古い（3.12 未満）場合は、[uv](https://docs.astral.sh/uv/) で
 3.12 を入れて venv を作るのが手軽です。
@@ -212,6 +235,19 @@ pip install -r requirements.txt
 （Apple Silicon のみ）。Intel Mac では、別のマシンの推論サーバー（Windows の LM Studio など）に
 LAN 経由でつなぐか、クラウドの API を使ってください。LAN 経由の場合、推論サーバー側で
 「Serve on Local Network」などの設定が要ります。
+
+## 作業フォルダの場所を変える
+
+既定の作業フォルダは `/tmp/agent_workspace` です。環境変数で別の場所にできます。
+コンテナの中から見えるパスは `/tmp/agent_workspace` のままなので、ツールのコードは変えなくて構いません。
+
+```bash
+mkdir -p ~/metsuke-workspace
+METSUKE_WORKSPACE=~/metsuke-workspace python -m api
+```
+
+この場合、処理したいファイルは `~/metsuke-workspace` に置きます。
+`METSUKE_SANDBOX=none` のときはコンテナが無く、コードの中のパスは読み替えられないので、既定の場所のまま使ってください。
 
 ## SearXNG（自前の検索サーバー）を使う
 
@@ -250,6 +286,10 @@ cd web && npm run dev                        # http://localhost:5173（/api は 
 pip install pytest httpx
 python -m pytest -q tests
 ```
+
+## 旧UI（Streamlit 版）
+
+`streamlit run app_streamlit.py` で起動できます。Web UI と同じDBを使います。
 
 ## 名前の変更と内部識別子
 
