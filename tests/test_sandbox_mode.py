@@ -115,6 +115,24 @@ class TestHostWorkspace(unittest.TestCase):
                                               writable_workspace=False, env={}, extra_mounts=[])
         self.assertIn(f"{self.dir}:{sandbox.WORKSPACE}:ro", argv)
 
+    def test_symlinked_host_paths_are_resolved(self):
+        # macOS の /tmp → /private/tmp と同じ形。VM には実パスしか共有されない
+        link = self.dir + "-link"
+        os.symlink(self.dir, link)
+        self.addCleanup(os.unlink, link)
+        extra = os.path.join(self.dir, "data")
+        os.makedirs(extra)
+        with mock.patch.object(sandbox, "HOST_WORKSPACE", link), \
+             mock.patch.dict(os.environ, {"METSUKE_SANDBOX": ""}), \
+             mock.patch.object(sandbox, "configured_mounts",
+                               return_value=[(os.path.join(link, "data"), "/data", "ro")]):
+            argv = sandbox._build_podman_args(["true"], network=False,
+                                              writable_workspace=True, env={}, extra_mounts=[])
+        real = os.path.realpath(self.dir)
+        self.assertIn(f"{real}:{sandbox.WORKSPACE}:rw", argv)
+        self.assertIn(f"{os.path.join(real, 'data')}:/data:ro", argv)
+        self.assertFalse(any(a.startswith(link) for a in argv))
+
     def test_code_file_is_written_to_host_dir(self):
         seen = {}
 

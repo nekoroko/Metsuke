@@ -177,13 +177,28 @@ podman run --rm docker.io/library/python:3.12-slim python -c "print('podman ok')
 
 ### 作業ディレクトリ
 
-macOS の Podman は VM（podman machine）の中で動くため、ホストの `/tmp/agent_workspace` が
-VM から見えず、マウントに失敗する可能性があります（未検証）。その場合は、VM と共有されている
+macOS の `/tmp` は `/private/tmp` へのリンクで、Podman が動く VM（podman machine）に
+共有されるのは `/private` 側だけです。リンクのまま渡すと
+`statfs /tmp/agent_workspace: no such file or directory` になります（Intel Mac で確認）。
+Metsuke はマウントするときにリンクを解いた実パスを渡すので、通常は何もしなくて構いません。
+
+それでもうまくいかない場合や、作業ディレクトリを別の場所に置きたい場合は、VM と共有されている
 ホームディレクトリの下を指定してください。コンテナの中から見えるパスは変わりません。
 
 ```bash
 mkdir -p ~/metsuke-workspace
 METSUKE_WORKSPACE=~/metsuke-workspace python -m api
+```
+
+### Python
+
+macOS 付属や Anaconda の `python3` が古い（3.12 未満）場合は、[uv](https://docs.astral.sh/uv/) で
+3.12 を入れて venv を作るのが手軽です。
+
+```bash
+uv venv --seed --python 3.12 .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
 ### LLM

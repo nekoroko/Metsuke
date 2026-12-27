@@ -25,8 +25,8 @@ WORKSPACE = "/tmp/agent_workspace"
 
 # ホスト側の作業ディレクトリ。既定はコンテナ内と同じパス。
 #
-# macOS の Podman は podman machine（VM）の中で動くため、ホストの /tmp が
-# VM から見えずにマウントに失敗する可能性がある（未検証）。その場合は
+# macOS の /tmp はリンクなので、マウントするときは実パス（/private/tmp/…）に
+# 読み替える（_host_path）。それでも VM から見えない場所に置きたくない場合は、
 # VM と共有されている場所（例: ~/metsuke-workspace）を METSUKE_WORKSPACE で
 # 指定する。コンテナ内のパスは変わらない。
 HOST_WORKSPACE = os.environ.get("METSUKE_WORKSPACE") or WORKSPACE
@@ -332,6 +332,18 @@ def configured_mounts() -> list:
     return parse_mounts(read_settings().get("sandbox_extra_mounts", ""))
 
 
+def _host_path(path: str) -> str:
+    """
+    マウントするホスト側のパスを、リンクを解いた実パスにする。
+
+    macOS の /tmp は /private/tmp へのリンクで、Podman が動く VM
+    （podman machine）に共有されるのは /private 側だけ。リンクのまま渡すと
+    VM の中で「statfs /tmp/agent_workspace: no such file or directory」になる
+    （Intel Mac の実機で確認）。Linux では /tmp は実ディレクトリなので変わらない。
+    """
+    return os.path.realpath(os.path.expanduser(path))
+
+
 def _build_podman_args(container_argv: list, network: bool,
                        writable_workspace: bool, env: dict, extra_mounts: list) -> list:
     """podman run の引数列を組み立てる"""
@@ -351,11 +363,11 @@ def _build_podman_args(container_argv: list, network: bool,
         args += ["--network", "none"]
 
     mode = "rw" if writable_workspace else "ro"
-    args += ["-v", f"{HOST_WORKSPACE}:{WORKSPACE}:{mode}{_MOUNT_LABEL}"]
+    args += ["-v", f"{_host_path(HOST_WORKSPACE)}:{WORKSPACE}:{mode}{_MOUNT_LABEL}"]
 
     # 設定された追加マウント + 呼び出し側が指定した分
     for host_path, container_path, mount_mode in configured_mounts() + list(extra_mounts or []):
-        args += ["-v", f"{host_path}:{container_path}:{mount_mode}{_MOUNT_LABEL}"]
+        args += ["-v", f"{_host_path(host_path)}:{container_path}:{mount_mode}{_MOUNT_LABEL}"]
 
     # 設定DB（agent_studio.db）にはLLMプロバイダのAPIキーも平文で同居しているため、
     # DBそのものは絶対にマウントしない。必要なキーだけを個別に環境変数で渡す。
