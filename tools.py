@@ -8,33 +8,51 @@ import urllib.request
 import urllib.parse
 from html.parser import HTMLParser
 from paths import DB_PATH as AGENT_STUDIO_DB  # db.py（UI側）と同一のDBを指す
-from settings_store import read_settings as _read_settings
+from sandbox import HOST_WORKSPACE, WORKSPACE, _host_path
+from settings_store import read_settings as _read_settings, web_access_enabled
 
-WORKSPACE = "/tmp/agent_workspace"
+
+def _workspace_path(path: str) -> str:
+    """
+    エージェントが指定したパスを、ホスト側の実パスにする。作業ディレクトリの外なら ValueError。
+
+    read_file / write_file / list_directory はコンテナの外で動く。以前は絶対パスを
+    そのまま開いていたため、このマシンのどのファイルにも届いた。読んだ中身は
+    LLM が組み立てる検索語や URL に混ざりうるので、触れる範囲をここで絞る。
+
+    プロンプトではコンテナ内のパス（/tmp/agent_workspace）を案内しているので、
+    METSUKE_WORKSPACE で場所を変えている場合は読み替える。".." とシンボリックリンクは
+    解いてから判定する（リンクはコンテナの中からでも作れる）。
+    """
+    root = _host_path(HOST_WORKSPACE)
+    path = (path or "").strip()
+    if path == WORKSPACE or path.startswith(WORKSPACE + "/"):
+        path = path[len(WORKSPACE):].lstrip("/")
+    full = os.path.realpath(os.path.join(root, path))
+    if full != root and not full.startswith(root.rstrip("/") + "/"):
+        raise ValueError(f"作業ディレクトリ（{WORKSPACE}）の外にはアクセスできません: {path}")
+    return full
 
 
 def read_file(path: str) -> str:
-    """ファイルを読む"""
+    """作業ディレクトリのファイルを読む"""
     try:
-        if not os.path.isabs(path):
-            path = os.path.join(WORKSPACE, path)
-        with open(path, "r", encoding="utf-8") as f:
+        with open(_workspace_path(path), "r", encoding="utf-8") as f:
             return f.read()
     except Exception as e:
         return f"エラー: {e}"
 
 
 def write_file(arg: str) -> str:
-    """ファイルに書き込む。argは 'path|content' 形式"""
+    """作業ディレクトリのファイルに書き込む。argは 'path|content' 形式"""
     try:
         if "|" not in arg:
             return "エラー: write_fileの引数は 'path|content' 形式です"
         path, content = arg.split("|", 1)
         path = path.strip()
-        if not os.path.isabs(path):
-            path = os.path.join(WORKSPACE, path)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        full = _workspace_path(path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf-8") as f:
             f.write(content)
         return f"書き込み成功: {path} ({len(content)}文字)"
     except Exception as e:
@@ -42,21 +60,19 @@ def write_file(arg: str) -> str:
 
 
 def list_directory(path: str = "") -> str:
-    """ディレクトリの一覧を返す"""
+    """作業ディレクトリの中の一覧を返す"""
     try:
-        if not path:
-            path = WORKSPACE
-        if not os.path.isabs(path):
-            path = os.path.join(WORKSPACE, path)
-        if not os.path.exists(path):
-            return f"パスが存在しません: {path}"
+        full_path = _workspace_path(path)
+        if not os.path.exists(full_path):
+            return f"パスが存在しません: {path or WORKSPACE}"
         entries = []
-        for name in sorted(os.listdir(path)):
-            full = os.path.join(path, name)
+        for name in sorted(os.listdir(full_path)):
+            full = os.path.join(full_path, name)
             if os.path.isdir(full):
                 entries.append(f"[DIR] {name}")
             else:
-                size = os.path.getsize(full)
+                # リンク先は見ない（作業ディレクトリの外や、切れたリンクのことがある）
+                size = os.lstat(full).st_size
                 entries.append(f"[FILE] {name} ({size} bytes)")
         return "\n".join(entries) if entries else "(空のディレクトリ)"
     except Exception as e:
@@ -81,6 +97,14 @@ def run_shell(command: str) -> str:
     if result["stderr"]:
         output += f"\n[stderr]\n{result['stderr']}"
     return output[:2000] if output.strip() else "(出力なし)"
+
+
+# 設定で Web を使わないようにしているときの返り値
+WEB_DISABLED = ("エラー: 設定でWeb検索・ページ取得を使わないようにしています。"
+                "作業ディレクトリのファイルと、すでに分かっていることだけで進めてください。")
+
+# 設定（検索プロバイダ「使わない」）で止まるツール
+WEB_TOOLS = ("web_search", "suggest_keywords", "fetch_url")
 
 
 class _TextExtractor(HTMLParser):
@@ -199,6 +223,12 @@ def fetch_url(url: str) -> str:
     以前は生のHTMLを先頭3000文字返していたため、タグとJSでほとんどが埋まり、
     本文にたどり着かないことが多かった。タグを除去したうえで上限を広げている。
     """
+    if not web_access_enabled():
+        return WEB_DISABLED
+    # urllib は file:// も開けるので、作業ディレクトリの外のファイルを読む抜け道になる
+    url = (url or "").strip()
+    if not url.lower().startswith(("http://", "https://")):
+        return "エラー: 取得できるのは http:// か https:// のURLだけです。"
     try:
         req = urllib.request.Request(
             url,
@@ -388,8 +418,10 @@ def web_search(query: str) -> str:
     """
     Web検索を実行する。
     使用するプロバイダはagent-studioの「⚙️ 設定」タブで切り替え可能。
-    デフォルトはAPIキー不要のDuckDuckGo。
+    デフォルトはAPIキー不要のDuckDuckGo。「使わない」にすると外へ問い合わせない。
     """
+    if not web_access_enabled():
+        return WEB_DISABLED
     settings = _read_settings()
     provider = settings.get("search_provider", "duckduckgo")
 
@@ -420,6 +452,8 @@ def web_search(query: str) -> str:
 
 def suggest_keywords(query: str) -> str:
     """指定キーワードに対するサジェスト（Google Suggest API）を取得する"""
+    if not web_access_enabled():
+        return WEB_DISABLED
     try:
         url = f"https://www.google.com/complete/search?client=firefox&hl=ja&q={urllib.parse.quote(query)}"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -529,6 +563,8 @@ TOOL_REGISTRY = {
 
 def is_tool_verifiable(name: str) -> bool:
     """指定したツールが verify_tool ノードでの品質チェック対象かどうか"""
+    if name in WEB_TOOLS and not web_access_enabled():
+        return False          # 検索していないので、判定する結果が無い
     tool = TOOL_REGISTRY.get(name)
     return bool(tool and tool.get("verifiable", False))
 
@@ -540,22 +576,24 @@ def get_tool_fn(name: str):
 
 
 def get_tool_names() -> list[str]:
-    """登録されているツール名の一覧"""
-    return list(TOOL_REGISTRY.keys())
+    """使えるツール名の一覧（Web を止めているときは、その分を除く）"""
+    web = web_access_enabled()
+    return [n for n in TOOL_REGISTRY if web or n not in WEB_TOOLS]
 
 
 def build_workspace_context() -> str:
     """作業ディレクトリの状態を文字列で返す"""
-    if not os.path.exists(WORKSPACE):
+    root = _host_path(HOST_WORKSPACE)
+    if not os.path.exists(root):
         return "作業ディレクトリが存在しません。"
     try:
         entries = []
-        for name in sorted(os.listdir(WORKSPACE)):
-            full = os.path.join(WORKSPACE, name)
+        for name in sorted(os.listdir(root)):
+            full = os.path.join(root, name)
             if os.path.isdir(full):
                 entries.append(f"[DIR] {name}/")
             else:
-                size = os.path.getsize(full)
+                size = os.lstat(full).st_size
                 entries.append(f"[FILE] {name} ({size} bytes)")
         if entries:
             return f"作業ディレクトリ: {WORKSPACE}\n" + "\n".join(entries)

@@ -156,7 +156,7 @@ def init_db():
         "api_model": "",
         "api_key": "",
         # 検索プロバイダ設定（デフォルトはAPIキー不要のDuckDuckGo）
-        "search_provider": "duckduckgo",  # "duckduckgo" | "tavily" | "google" | "brave" | "searxng"
+        "search_provider": "duckduckgo",  # "duckduckgo" | "tavily" | "google" | "brave" | "searxng" | "off"（使わない）
         "tavily_api_key": "",
         "google_api_key": "",
         "google_cse_id": "",

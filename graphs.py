@@ -6,7 +6,7 @@
 # import は関数の中で行う。両方を先に読み込むと、片方しか使わない実行でも
 # LLMクライアントの初期化コストを払うため。
 
-from settings_store import read_settings
+from settings_store import read_settings, web_access_enabled
 
 REACT = "react"
 RESEARCH = "research"
@@ -84,7 +84,7 @@ def default_kind() -> str:
     return normalize_kind((read_settings().get(SETTING_KEY) or "").strip())
 
 
-def resolve_kind(task_id: str = None, override: str = None) -> str:
+def _requested_kind(task_id: str = None, override: str = None) -> str:
     """
     使用するグラフを決める。優先順位は override > タスク個別 > 設定の既定。
 
@@ -103,6 +103,18 @@ def resolve_kind(task_id: str = None, override: str = None) -> str:
             if per_task and per_task != "default":
                 return normalize_kind(per_task)
     return default_kind()
+
+
+def resolve_kind(task_id: str = None, override: str = None) -> str:
+    """
+    実際に動かすグラフ。Web を止めているときは、調査用を選んでいても ReAct にする。
+
+    調査用は検索とページ取得で組んだ工程なので、Web 無しでは空回りするだけになる。
+    """
+    kind = _requested_kind(task_id, override)
+    if kind == RESEARCH and not web_access_enabled():
+        return REACT
+    return kind
 
 
 def get_app(kind: str):

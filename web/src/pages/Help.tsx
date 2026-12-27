@@ -81,7 +81,7 @@ export function HelpPage() {
           {topic.slug === 'search' && meta.data && (
             <div className="notice" style={{ marginBottom: 20 }}>
               <Kicker>いまの設定</Kicker>
-              <div style={{ marginTop: 4 }}>{meta.data.search_provider}</div>
+              <div style={{ marginTop: 4 }}>{meta.data.search_provider === 'off' ? '使わない（Web検索・ページ取得を止めている）' : meta.data.search_provider}</div>
             </div>
           )}
 

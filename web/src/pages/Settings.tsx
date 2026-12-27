@@ -467,6 +467,7 @@ const PROVIDERS = [
   { key: 'google', label: 'Google CSE', fields: ['google_api_key', 'google_cse_id'] },
   { key: 'brave', label: 'Brave', fields: ['brave_api_key'] },
   { key: 'searxng', label: 'SearXNG（自前の検索サーバー）', fields: ['searxng_url'] },
+  { key: 'off', label: '使わない（Web検索・ページ取得を止める）', fields: [] },
 ]
 
 // 秘密ではない設定（URL など）。入力欄を伏せず、今の値をそのまま見せる
@@ -490,6 +491,7 @@ function SearchSection() {
   async function save() {
     await api.settings.put({ search_provider: provider, ...values })
     invalidate(keys.settings)
+    invalidate(keys.meta)          // サイドバーの検索プロバイダ表示も変わる
     setValues({})
     setSaved(true)
     window.setTimeout(() => setSaved(false), 2000)
@@ -525,6 +527,13 @@ function SearchSection() {
           {provider === 'searxng' && (
             <div className="notice">
               SearXNG の settings.yml で search.formats に json を追加しておいてください（既定は html のみで、そのままだと 403 になります）。
+            </div>
+          )}
+          {provider === 'off' && (
+            <div className="notice">
+              エージェントは Web 検索・キーワード候補の取得・ページの取得をしなくなります。
+              「リサーチ（ステートマシン）」を選んだタスクも、「ReActループ（汎用）」で動きます。
+              保存済みツールの通信と、クラウドの LLM とのやり取りは止まりません。
             </div>
           )}
           {(current?.fields ?? []).map((f) => (

@@ -338,8 +338,8 @@ def render():
 
         search_provider = st.radio(
             "使用する検索プロバイダ",
-            ["duckduckgo", "tavily", "google", "brave", "searxng"],
-            index=["duckduckgo", "tavily", "google", "brave", "searxng"].index(
+            ["duckduckgo", "tavily", "google", "brave", "searxng", "off"],
+            index=["duckduckgo", "tavily", "google", "brave", "searxng", "off"].index(
                 current_settings.get("search_provider", "duckduckgo")
             ),
             format_func=lambda x: {
@@ -348,6 +348,7 @@ def render():
                 "google": "🔎 Google Custom Search（無料枠100件/日）",
                 "brave": "🦁 Brave Search（無料枠2000件/月）",
                 "searxng": "🏠 SearXNG（自前の検索サーバー・APIキー不要）",
+                "off": "🚫 使わない（Web検索・ページ取得を止める）",
             }[x],
         )
 
@@ -390,6 +391,9 @@ def render():
                 help="settings.yml の search.formats に json を追加しておいてください",
             )
             search_settings_to_save["searxng_url"] = searxng_url.strip()
+
+        elif search_provider == "off":
+            st.caption("エージェントはWeb検索・ページ取得をしません。保存済みツールの通信は止まりません。")
 
         else:
             st.caption("DuckDuckGoはAPIキー不要ですぐに使えます。")

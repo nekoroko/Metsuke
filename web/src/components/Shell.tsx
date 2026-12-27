@@ -84,7 +84,7 @@ export function Shell({ children }: { children: ReactNode }) {
               表示から1クリックで手順に着けるようにする */}
           <div className="sidebar-tags">
             <Link to="/help/search" className="tag-link" title="検索プロバイダの設定">
-              <Tag kind="outline">{meta.data?.search_provider ?? '—'}</Tag>
+              <Tag kind="outline">{meta.data?.search_provider === 'off' ? 'Web検索なし' : meta.data?.search_provider ?? '—'}</Tag>
             </Link>
             <Link to="/help/podman" className="tag-link" title="サンドボックスの構築手順">
               {meta.data?.sandbox_mode === 'direct' ? (

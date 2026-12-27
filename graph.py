@@ -4,6 +4,7 @@ from langgraph.graph import StateGraph, END
 from config import get_llm, extract_reasoning_tokens, invoke_with_continuation, extract_text_content
 from state import AgentState
 from tools import get_tool_fn, get_tool_names, build_workspace_context, is_tool_verifiable
+from settings_store import web_access_enabled
 from sandbox import execute_in_sandbox, PROFILE_AGENT_CODE
 from reviewers import (
     dispatch_reviewers, run_reviewers, aggregate_results, numeric_checker,
@@ -54,6 +55,15 @@ _WRITE_4 = '## 期間の要求を満たしているか確認する\nタスクが
 _WRITE_5 = '## 同じ内容を繰り返し生成しない\n1回の応答につき、THOUGHTとACTION（またはDONE）はそれぞれ1回だけ\n書くこと。一度ACTION: generate_codeやACTION: tool_name(...)を書いたら、\n同じ回答の中でもう一度別のACTIONを書き直したり、同じ内容を形を変えて\n繰り返したりしないこと。DONEを出す場合も同様で、直前に別のACTIONで\n書いた内容をDONEの本文にそのまま書き写す必要はない。すでに結論が\n出ているなら、それ以上検討し直さず、そのままDONEで終えること。\n'
 
 _SEARCH_6 = '## 株価を調べるときの手順\n「直近1週間」等の値動きを問われた場合、単発の株価1点で済ませないこと。\n日次の時系列（クエリ例:「（対象名） 株価 推移」「（対象名） 株価 時系列」）を\n取得し、急騰・急落・高値安値の更新があれば必ず回答に反映すること。\n「いつ時点か」「どの市場・通貨か」が分からない株価は採用しないこと。\n'
+
+# 設定で Web を止めているときだけ入れる
+SECTION_NO_WEB = (
+    '## Web検索は使えません\n'
+    'この環境では、設定によりWeb検索とページ取得を止めています。\n'
+    '作業ディレクトリのファイル、コードの実行、保存済みツールだけで進めてください。\n'
+    '「再検索」を求める指示や指摘があっても検索はできません。\n'
+    '手元に無い情報は推測で埋めず、「確認できない」と書いてください。\n'
+)
 
 SECTIONS_ALWAYS = [_ALWAYS_0, _ALWAYS_1, _ALWAYS_2]
 SECTIONS_SEARCH = [_SEARCH_0, _SEARCH_1, _SEARCH_2, _SEARCH_3, _SEARCH_4, _SEARCH_5,
@@ -167,6 +177,7 @@ def build_system_prompt(step_count: int = 0, max_steps: int = 10,
     どちらの局面でも要るもの（回答形式・制約・数値の書き写し）は常設する。
     """
     tool_names = get_tool_names()
+    web = web_access_enabled()
     workspace = build_workspace_context()
     today = datetime.now().strftime("%Y年%m月%d日")
     current_year = datetime.now().year
@@ -214,14 +225,20 @@ def build_system_prompt(step_count: int = 0, max_steps: int = 10,
         "- write_file(path|content): ファイルに書く\n"
         "- list_directory(path): ディレクトリ一覧\n"
         "- run_shell(command): シェルコマンド実行（サンドボックス内。通信は遮断されている）\n"
-        "- fetch_url(url): URL取得\n"
-        "- web_search(query): Web検索\n"
-        "- suggest_keywords(query): キーワードのサジェスト取得\n"
+        + ("- fetch_url(url): URL取得\n"
+           "- web_search(query): Web検索\n"
+           "- suggest_keywords(query): キーワードのサジェスト取得\n" if web else "") +
         "- list_saved_tools(): 保存済みツール（Type1）の一覧\n"
         "- run_saved_tool(tool_id): 保存済みツールを実行\n\n"
     ]
 
-    parts += SECTIONS_SEARCH if not writing_phase else SECTIONS_WRITE
+    if web:
+        parts += SECTIONS_SEARCH if not writing_phase else SECTIONS_WRITE
+    else:
+        # 検索の手順を残すと、使えないツールを呼び続けてステップを使い切る
+        parts.append(SECTION_NO_WEB)
+        parts += [_SEARCH_2] if not writing_phase else \
+            [s for s in SECTIONS_WRITE if s is not _WRITE_1]
     parts.append(budget_section + "\n")
     parts.append(_findings_section(findings))
     parts.append(f"## 作業環境\n{workspace}\n\n")
@@ -420,7 +437,7 @@ def _pending_result_nudge(state: dict) -> str:
     コード側から差し込む。既に「結果／実績／速報」で検索していれば何もしない。
     """
     warnings = pending_event_warnings(state.get("findings", []))
-    if not warnings:
+    if not warnings or not web_access_enabled():
         return ""
     done = " ".join(state.get("queries_done", []))
     if any(w in done for w in ("結果", "実績", "速報")):
