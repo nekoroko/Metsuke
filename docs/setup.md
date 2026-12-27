@@ -12,7 +12,7 @@ AIが書いたコードを、何で隔離して動かすかで5通りありま�
 | Windows + Podman Desktop | Podman（中で WSL2 を使う） | 中 | 未確認 |
 | VM のみ（Podman 無し） | VM | 小 | 未確認。`METSUKE_SANDBOX=none` で起動 |
 | Linux + Podman | Podman | 小 | 未確認 |
-| macOS + Podman Desktop | Podman（中で VM を使う） | 中 | 一部確認。Intel Mac で、ツールの生成と実行を確認（スケジュール実行などは未確認）。Intel Mac には注意点あり（下記） |
+| macOS + Podman Desktop | Podman（中で VM を使う） | 中 | 一部確認。Intel Mac で、ツールの生成と実行、エージェントの実行を確認（スケジュール実行は未確認）。Intel Mac には注意点あり（下記） |
 
 LLM はどの構成でも、同じマシンでも別のマシン（推論サーバー）でも構いません。
 **Intel Mac の場合**: LM Studio は Intel Mac に対応していません（Apple Silicon のみ）。
@@ -183,7 +183,7 @@ METSUKE_SANDBOX=none HOST=0.0.0.0 python -m api
 
 ## macOS で動かす場合
 
-Intel Mac で、ツールの生成と実行までを確認しています。スケジュール実行などは未確認です。
+Intel Mac と Anthropic API の組み合わせで、ツールの生成と実行、エージェントの実行（Web 検索を止めた場合を含む）を確認しています。スケジュール実行は未確認です。
 
 ### Podman
 
