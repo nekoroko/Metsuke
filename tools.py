@@ -130,6 +130,41 @@ def html_to_text(html: str) -> str:
 FETCH_MAX_CHARS = 8000
 
 
+# 取得するバイト数の上限。PDF は本文より大きいので、文字数とは別に持つ
+FETCH_MAX_BYTES = 20 * 1024 * 1024
+
+# PDF から読むページ数の上限。統計の概況は最初の数ページに要点がある
+PDF_MAX_PAGES = 30
+
+
+def looks_binary(text: str) -> bool:
+    """デコードできない文字や制御文字が多ければ、テキストではない。"""
+    head = text[:4000]
+    if not head:
+        return False
+    bad = sum(1 for ch in head if ch == "\ufffd" or (ord(ch) < 32 and ch not in "\n\r\t"))
+    return bad / len(head) > 0.05
+
+
+def pdf_to_text(data: bytes) -> str:
+    """PDF の本文を文字として取り出す。読めなければ、その旨を返す。"""
+    try:
+        import io
+        from pypdf import PdfReader
+        reader = PdfReader(io.BytesIO(data))
+        parts = []
+        for page in reader.pages[:PDF_MAX_PAGES]:
+            parts.append(page.extract_text() or "")
+            if sum(len(p) for p in parts) > FETCH_MAX_CHARS:
+                break
+        text = "\n".join(parts).strip()
+    except ImportError:
+        return "PDFを読むには pypdf が必要です（pip install pypdf）。"
+    except Exception as e:
+        return f"PDFの本文を読めませんでした: {e}"
+    return text or "PDFから文字を取り出せませんでした（画像だけのPDFの可能性があります）。"
+
+
 def fetch_url(url: str) -> str:
     """
     URLを取得して本文テキストを返す。
@@ -143,11 +178,21 @@ def fetch_url(url: str) -> str:
             headers={"User-Agent": "Mozilla/5.0"}
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+            body = resp.read(FETCH_MAX_BYTES)
+            ctype = resp.headers.get("Content-Type", "") or ""
     except Exception as e:
         return f"エラー: {e}"
 
-    text = html_to_text(raw) if "<" in raw[:1000] else raw
+    # 官公庁の統計は PDF にしか無いことが多い。以前はバイト列をそのまま
+    # 文字列にしていたため、「%PDF-1.5」や圧縮データのかけらが数値として
+    # 台帳に入り、本文の数字は1つも読めていなかった（実測、出生数）
+    if body[:5] == b"%PDF-" or "application/pdf" in ctype:
+        text = pdf_to_text(body)
+    else:
+        raw = body.decode("utf-8", errors="replace")
+        if looks_binary(raw):
+            return "本文を読めませんでした（テキストではないファイルです）。"
+        text = html_to_text(raw) if "<" in raw[:1000] else raw
     if not text.strip():
         return "本文を抽出できませんでした（JavaScriptで描画されるページの可能性があります）。"
     if len(text) > FETCH_MAX_CHARS:

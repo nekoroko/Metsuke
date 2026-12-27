@@ -2277,3 +2277,124 @@ class TestLastYearsClose20261227(unittest.TestCase):
         self.assertEqual(numeric.years_in("2025年の高値を更新"), set())
         self.assertEqual(numeric.years_in("2025年12月26日 15:30"), {2025})
         self.assertEqual(numeric.years_in("https://example.com/2026/12/25/a"), {2026})
+
+
+class TestBirthsReport20261227(unittest.TestCase):
+    """
+    2026-12-27 20:33 の出生数レポートで出た誤検知と見逃し。
+
+    1. 回答の「▲2.2％」（厚労省の表記）を、出典の「減少率は2・2％」と照合できず
+       「出典に無い」とした。符号だけで比べると -2.2 と +2.2 になる
+    2. 新聞の小数「2・2％」を「2％」、「0・01ポイント」は何も拾えなかった
+    3. 出典を示さずに書いた「686,061人」に指摘が無かった。「人」を単位として
+       扱っておらず、照合の対象になっていなかった
+    出典の文面は言い換えてある（数値と表記だけを実測どおりにした）。
+    """
+
+    SRC = ("2025年に生まれた日本人の子どもは67万1236人で、合計特殊出生率は1.14と"
+           "前年より0・01ポイント低下した。出生数は前年から1万4937人減少し、"
+           "減少率は2・2％だった。")
+
+    def setUp(self):
+        _stub_llm_modules()
+        from reviewers import numeric_checker
+        self.checker = numeric_checker
+        self.history = [{"role": "result", "content": self.SRC}]
+        self.findings = numeric.collect_from_text(self.SRC, source="web_search(x)")
+
+    def _issues(self, answer):
+        return self.checker(output=answer, history=self.history,
+                            findings=self.findings)["issues"]
+
+    def test_中黒の小数を読む(self):
+        vals = {(n["value"], n["unit"]) for n in numeric.extract_numbers(self.SRC)}
+        self.assertIn((2.2, "%"), vals)
+        self.assertIn((0.01, "ポイント"), vals)
+        self.assertNotIn((2.0, "%"), vals)
+
+    def test_三角の減少と_減少率の正の数は同じ値(self):
+        answer = ("- 出生数の増減：▲14,937人 [実績]\n"
+                  "- 出生数の増減率：▲2.2％ [実績]\n"
+                  "- 合計特殊出生率の増減：▲0.01ポイント [実績]\n")
+        self.assertEqual(self._issues(answer), [])
+
+    def test_増加と減少の取り違えは指摘する(self):
+        issues = " ".join(self._issues("- 出生数の増減率：2.2％増 [実績]\n"))
+        self.assertIn("2.2％", issues)
+        issues = " ".join(self._issues("- 出生数は前年から14,937人増加 [実績]\n"))
+        self.assertIn("14,937人", issues)
+
+    def test_向きの分からない数字は今までどおり符号で比べる(self):
+        # 「-1.14」は出典の 1.14（向き不明）と一致させない
+        a = {"value": -2.2, "unit": "%", "direction": -1}
+        self.assertFalse(numeric.matches_any(a, [{"value": 2.2, "unit": "%", "direction": 0}]))
+        self.assertTrue(numeric.matches_any(a, [{"value": 2.2, "unit": "%", "direction": -1}]))
+
+    def test_出典に無い人数は指摘する(self):
+        issues = " ".join(self._issues("- 2024年の出生数：686,061人 [実績]\n"))
+        self.assertIn("686,061人", issues)
+
+    def test_出典にある人数は通す(self):
+        self.assertEqual(self._issues("- 2025年の出生数：671,236人 [実績]\n"), [])
+
+    def test_小さな人数は拾わない(self):
+        self.assertEqual(numeric.extract_numbers("1人あたり3人の専門家"), [])
+
+    def test_高値安値は向きの語にしない(self):
+        n = numeric.extract_numbers("61,653.91円高値")[0]
+        self.assertEqual(n["direction"], 0)
+
+
+class TestFetchPdf(unittest.TestCase):
+    """PDF をバイト列のまま文字にしていた（%PDF-1.5 が数値の候補に出た）"""
+
+    @staticmethod
+    def _pdf(text: str) -> bytes:
+        objs = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] "
+            b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            None,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ]
+        stream = f"BT /F1 12 Tf 10 50 Td ({text}) Tj ET".encode()
+        objs[3] = b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream"
+        out = bytearray(b"%PDF-1.4\n")
+        offsets = []
+        for i, o in enumerate(objs, 1):
+            offsets.append(len(out))
+            out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+        xref = len(out)
+        out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+        for off in offsets:
+            out += b"%010d 00000 n \n" % off
+        out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+        return bytes(out)
+
+    def _fetch(self, body: bytes, ctype: str):
+        import tools
+        import urllib.request
+
+        class Resp:
+            headers = {"Content-Type": ctype}
+            def read(self, n=-1): return body
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        orig = urllib.request.urlopen
+        urllib.request.urlopen = lambda *a, **k: Resp()
+        try:
+            return tools.fetch_url("https://example.com/a.pdf")
+        finally:
+            urllib.request.urlopen = orig
+
+    def test_PDFの本文を読む(self):
+        text = self._fetch(self._pdf("Births 671,270 down 2.2%"), "application/pdf")
+        self.assertIn("671,270", text)
+        self.assertNotIn("%PDF", text)
+
+    def test_バイナリは数値の候補に入れない(self):
+        text = self._fetch(bytes(range(256)) * 20, "application/octet-stream")
+        self.assertIn("読めませんでした", text)
+        self.assertEqual(numeric.extract_numbers(text), [])

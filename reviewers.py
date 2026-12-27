@@ -465,8 +465,10 @@ def numeric_checker(output: str, history: list = None, sources: list = None,
     for n in extract_numbers(ans):
         # 抽出は完璧ではない。原文にその表記がそのまま出ているなら、
         # 「出典に無い」と断じない（実測で、原文にある売上高が却下された）
+        # 向き（増・減）の分かる数字は、文字面の一致で通さない。
+        # 「2.2％増」が出典の「2.2％減」の文字面と一致して素通りするため
         if (not matches_any(n, candidates)
-                and not appears_verbatim(n["raw"], src_texts)
+                and not (not n.get("direction") and appears_verbatim(n["raw"], src_texts))
                 and not matches_bare(n, bare)):
             label = answer_labels.get(n["raw"], "")
             kind, hints = candidate_suggestion(n, findings or [], label=label)

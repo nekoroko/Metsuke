@@ -24,7 +24,11 @@ SCALE = {
 
 # 単位付きの数値のみを対象にする。単位の無い裸の数値は、日付・件数・IDと
 # 区別できず誤検出の温床になるため拾わない。
-_UNITS = "ウォン|원|円|ドル|달러|%|％|퍼센트|KRW|JPY|USD"
+_UNITS = "ウォン|원|円|ドル|달러|%|％|퍼센트|KRW|JPY|USD|ポイント|人"
+
+# 「人」は件数に近く、「1人あたり」「3人の専門家」のような小さな数が多い。
+# 統計の値（出生数 671,236人、2万人）だけを拾うため、これ未満は捨てる
+PERSON_MIN = 1000
 
 # 符号。韓国語の「마이너스」（マイナス）も負号として扱う。
 _SIGN = r"[-−▲△+]|마이너스\s*|마이나스\s*"
@@ -32,7 +36,9 @@ _SIGN = r"[-−▲△+]|마이너스\s*|마이나스\s*"
 TOKEN_RE = re.compile(
     r"(?P<sign>" + _SIGN + r")?"
     r"(?P<n1>\d[\d,]*(?:\.\d+)?)(?P<s1>兆|億|万|千|조|억|만|천)?"
-    r"(?:(?P<n2>\d[\d,]*)(?P<s2>億|万|억|만))?"   # 「52兆5763億」「78조9680억」のような複合表記
+    # 「52兆5763億」「78조9680억」のような複合表記。新聞の「67万1236人」
+    # 「6万245.04円」のように、下の桁に桁の文字が付かない書き方も読む
+    r"(?:(?<=[兆億万조억만])(?P<n2>\d[\d,]*(?:\.\d+)?)(?P<s2>億|万|억|만)?)?"
     r"\s*(?P<unit>" + _UNITS + r")"
 )
 
@@ -113,6 +119,38 @@ def band_width(value: float) -> float:
     return float(width)
 
 
+# 新聞の小数「2・2％」「0・01ポイント」。中黒を小数点に読み替える。
+# 同じ長さで置き換えるので、start / end は元テキストとずれない
+_NAKAGURO_DECIMAL = re.compile(r"(?<=\d)[・･](?=\d)")
+
+# 数値の向き（増えたのか減ったのか）を表す語。
+# 厚労省の「対前年 △2.2％」と新聞の「減少率は2・2％」は同じ値だが、
+# 符号だけで比べると -2.2 と +2.2 になって一致しない（実測、出生数）
+_DOWN_AFTER = re.compile(r"^\s*(?:の|と)?\s*(?:減|低下|下落|安(?!値)|マイナス|縮小|悪化)")
+_UP_AFTER = re.compile(r"^\s*(?:の|と)?\s*(?:増|上昇|高(?!値|水準)|プラス|拡大|改善)")
+_DOWN_BEFORE = re.compile(r"(?:減少率|下落率|低下率|減少幅|下落幅|低下幅|減収率)\s*(?:は|が|:|：)?\s*$")
+_UP_BEFORE = re.compile(r"(?:増加率|上昇率|伸び率|増加幅|上昇幅|増収率)\s*(?:は|が|:|：)?\s*$")
+
+
+def _direction(text: str, m) -> int:
+    """
+    数値が示す向き。-1 減少、+1 増加、0 不明。
+
+    符号（▲△-+）を最優先し、無ければ前後の語（「2.2％減」「減少率は2.2％」）で決める。
+    """
+    sign = m.group("sign")
+    if sign:
+        return -1 if (sign[0] in ("-", "−", "▲", "△")
+                      or sign.startswith(("마이너스", "마이나스"))) else 1
+    after = text[m.end():m.end() + 6]
+    before = text[max(0, m.start() - 8):m.start()]
+    if _DOWN_AFTER.search(after) or _DOWN_BEFORE.search(before):
+        return -1
+    if _UP_AFTER.search(after) or _UP_BEFORE.search(before):
+        return 1
+    return 0
+
+
 def extract_numbers(text: str) -> list[dict]:
     """
     単位付きの数値を抽出する。
@@ -126,9 +164,14 @@ def extract_numbers(text: str) -> list[dict]:
     """
     if not text:
         return []
+    text = _NAKAGURO_DECIMAL.sub(".", text)
     out = []
     for m in TOKEN_RE.finditer(text):
         unit = normalize_unit(m.group("unit"))
+        value = _to_value(m.group("sign"), m.group("n1"), m.group("s1"),
+                          m.group("n2"), m.group("s2"))
+        if unit == "人" and abs(value) < PERSON_MIN:
+            continue
         # 「161.75〜89円」のような範囲表記は、単位が後ろの値にしか付かない。
         # 前の値を拾わないと、出典にある 161.75円 が照合の母集団から漏れ、
         # 回答の「161円台」が「出典に無い」と判定される（実測）
@@ -143,17 +186,18 @@ def extract_numbers(text: str) -> list[dict]:
                 "start": r.start(),
                 "end": r.start() + len(r.group("n") + (r.group("s") or "")),
                 "band": False,
+                "direction": 0,
             })
         out.append({
             "raw": m.group(0).strip(),
-            "value": _to_value(m.group("sign"), m.group("n1"), m.group("s1"),
-                               m.group("n2"), m.group("s2")),
+            "value": value,
             "unit": unit,
             "context": _context(text, *m.span()),
             "start": m.start(),
             "end": m.end(),
             # 「161円台」「6万円台」。値ではなく帯を指している
             "band": text[m.end():m.end() + 1] == BAND_SUFFIX,
+            "direction": _direction(text, m),
         })
     return out
 
@@ -218,8 +262,19 @@ def matches_any(entry: dict, candidates: list[dict]) -> bool:
     誤検出だらけになるため、相対誤差 MATCH_TOLERANCE 以内なら同一とみなす。
     """
     width = band_width(entry["value"]) if entry.get("band") else 0.0
+    a_dir = entry.get("direction", 0)
     for c in candidates:
         if c["unit"] != entry["unit"]:
+            continue
+        c_dir = c.get("direction", 0)
+        if a_dir and c_dir:
+            # 両方の向きが分かるときは、向きが同じで大きさが同じなら一致。
+            # 「▲2.2％」と「2.2％減」は一致、「2.2％増」と「2.2％減」は不一致
+            if a_dir != c_dir:
+                continue
+            ma, mc = abs(entry["value"]), abs(c["value"])
+            if ma == mc or (max(ma, mc) and abs(ma - mc) / max(ma, mc) <= MATCH_TOLERANCE):
+                return True
             continue
         if entry["value"] == c["value"]:
             return True
