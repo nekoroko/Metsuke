@@ -1457,3 +1457,145 @@ def matches_bare(entry: dict, values: list,
         if tolerance and scale and abs(v - target) / scale <= tolerance:
             return True
     return False
+
+
+# ===== 日付の照合 =====
+#
+# 実測（2026-12-27、ReAct版）: 1年前（2025年12月26日）の終値 50,750.39円を
+# 「2026年12月26日の終値」として報告した。数字は出典に実在するので、値の
+# 照合はすり抜ける。出典のスニペットには年が無く、書く側が今年と補っていた。
+# 2026年12月26日は土曜で市場は休み。日付の側から2つ確かめる。
+#   1. 「終値」に付いた日付が、市場の休日（土日・年末年始）になっていないか
+#   2. 回答で数字に付けた年が、その数字を含む出典に書かれた年と合っているか
+
+# 「終値」と同じ行にある日付を、その終値の日付とみなす
+CLOSE_WORDS = ("終値", "大引け", "引け値", "で引けた", "종가")
+
+# 東証が休みになる固定の日（祝日の振替は扱わない）
+MARKET_FIXED_HOLIDAYS = {(1, 1): "元日", (1, 2): "年始の休場日", (1, 3): "年始の休場日",
+                         (12, 31): "年末の休場日"}
+
+_WEEKDAYS = "月火水木金土日"
+
+# 年。年月日・年月・年/月/日・URL中の /2025/12/ の形だけを採る。
+# 「2025年」単独は「2025年の高値」のように時点でないことが多いので数えない
+YEAR_RE = re.compile(
+    r"(?<!\d)(?P<y>20\d{2})\s*(?:年\s*\d{1,2}\s*月|[/\-.]\s*\d{1,2}\s*[/\-.]\s*\d{1,2}(?!\d))"
+)
+_URL_YEAR_RE = re.compile(r"https?://\S*?/(?P<y>20\d{2})/\d{1,2}/")
+
+
+def years_in(text: str) -> set:
+    t = text or ""
+    return ({int(m.group("y")) for m in YEAR_RE.finditer(t)}
+            | {int(m.group("y")) for m in _URL_YEAR_RE.finditer(t)})
+
+
+def market_closed_reason(d) -> str:
+    """その日に株式市場が開いていない理由。開いていれば空文字。"""
+    if d.weekday() >= 5:
+        return f"{_WEEKDAYS[d.weekday()]}曜日"
+    return MARKET_FIXED_HOLIDAYS.get((d.month, d.day), "")
+
+
+def _line_at(text: str, pos: int) -> tuple:
+    start = text.rfind("\n", 0, pos) + 1
+    end = text.find("\n", pos)
+    return start, (len(text) if end < 0 else end)
+
+
+def closing_date_issues(answer: str, today=None) -> list[dict]:
+    """
+    「終値」と同じ行に書かれた日付が、市場の休日になっていないか。
+
+    年が無い日付は今年とみなし、今日より先なら前年とみなす。
+    """
+    import datetime as _dt
+    today = today or _dt.date.today()
+    text = answer or ""
+    out, seen = [], set()
+    for m in DATE_RE.finditer(text):
+        if not m.group("month"):
+            continue                                   # 「26日」だけでは月が決まらない
+        ls, le = _line_at(text, m.start())
+        line = text[ls:le]
+        if not any(w in line for w in CLOSE_WORDS):
+            continue
+        try:
+            month, day = int(m.group("month")), int(m.group("day"))
+            if m.group("year"):
+                d = _dt.date(int(m.group("year")), month, day)
+            else:
+                d = _dt.date(today.year, month, day)
+                if d > today:
+                    d = _dt.date(today.year - 1, month, day)
+        except ValueError:
+            continue
+        reason = market_closed_reason(d)
+        if not reason or d in seen:
+            continue
+        seen.add(d)
+        out.append({"raw": m.group(0), "date": d, "reason": reason,
+                    "context": line.strip()[:80]})
+    return out
+
+
+def _source_blocks(src_texts) -> list[str]:
+    """検索結果は1件ずつ「---」で区切られている。年は1件の中で見る。"""
+    blocks = []
+    for t in _as_texts(src_texts):
+        blocks.extend(b for b in re.split(r"\n-{3,}\n", t or "") if b.strip())
+    return blocks
+
+
+# 回答で、数字に付いた年を探す範囲（数字の前後の文字数）。
+# 「50,750.39円 [実績]\n  - 時点: 2026年12月26日」のように次の行に来る
+ANSWER_YEAR_WINDOW = 80
+
+# 回答が「年は未確認」と自分で断っていれば、年の指摘はしない
+YEAR_UNCONFIRMED_WORDS = ("年は未確認", "年未確認", "年は不明", "年不明", "年が未確認")
+
+
+def source_year_issues(answer: str, src_texts) -> list[dict]:
+    """
+    [実績] の数字に回答が付けた年と、その数字を含む出典の年を突き合わせる。
+
+      "mismatch"  出典に書かれた年はあるが、回答の年がどこにも無い
+      "unknown"   出典のどれにも年が書かれていない（書く側が補った年）
+
+    回答の側で年が1つに決まる数字だけを見る。出典で同じ数字が複数の
+    ページに出ていれば、どれか1つでも回答の年を含めば通す。
+    """
+    text = answer or ""
+    blocks = _source_blocks(src_texts)
+    if not blocks:
+        return []
+    parsed = [(b, extract_numbers(b)) for b in blocks]
+    out, seen = [], set()
+    for n in extract_numbers(text):
+        if tag_after(text, n["end"]) != "[実績]":
+            continue
+        window = text[max(0, n["start"] - ANSWER_YEAR_WINDOW):n["end"] + ANSWER_YEAR_WINDOW]
+        ys = years_in(window)
+        if len(ys) != 1:
+            continue
+        if any(w in window for w in YEAR_UNCONFIRMED_WORDS):
+            continue                                   # 年が未確認だと明記してある
+        year = next(iter(ys))
+        hits = [(b, [x for x in nums if matches_any(n, [x])]) for b, nums in parsed]
+        hits = [(b, xs) for b, xs in hits if xs]
+        if not hits:
+            continue                                   # 出典に無い数字はチェックBが扱う
+        hit_years = set().union(*(years_in(b) for b, _ in hits))
+        if any(str(year) in b for b, _ in hits):
+            continue
+        # 同じ行の数字（終値と前日比など）は1件にまとめる
+        key = (_line_at(text, n["start"]), year)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"raw": n["raw"], "year": year,
+                    "kind": "mismatch" if hit_years else "unknown",
+                    "source_years": sorted(hit_years),
+                    "context": hits[0][1][0]["context"]})
+    return out

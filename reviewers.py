@@ -10,6 +10,7 @@ from numeric import (
     label_value_mismatches, candidates_for, tag_conflicts,
     appears_verbatim, labeled_values, primary_label, TRUNCATION_MARK,
     candidate_suggestion, ohlc_values, matches_bare, source_texts, mask_urls,
+    closing_date_issues, source_year_issues,
 )
 
 
@@ -379,7 +380,8 @@ def _forecast_in_context(history: list, findings: list) -> bool:
 
 
 def numeric_checker(output: str, history: list = None, sources: list = None,
-                    findings: list = None, previous_output: str = None) -> dict:
+                    findings: list = None, previous_output: str = None,
+                    today=None) -> dict:
     """
     回答中の数値を、実行履歴と出典から機械的に突き合わせる。LLMは使わない。
 
@@ -403,6 +405,12 @@ def numeric_checker(output: str, history: list = None, sources: list = None,
 
     チェックF: 符号の食い違い
         「+5.2%（-1,200円）」のように、変動率と変動額の符号が逆の記述を検出する。
+
+    チェックG: 日付と年
+        「終値」の日付が土日・年末年始なら指摘する。[実績] の数字に付けた年が、
+        その数字を含む出典に書かれていない（別の年が書かれている／年が無い）
+        なら指摘する。実測で、1年前の終値を今年の終値として報告した。
+        数字は出典に実在するので、値の照合だけではすり抜ける。
 
     チェックE: 情報量の後退
         前回の回答にあり台帳にも裏付けがあった数値が、今回消えていれば指摘する。
@@ -529,6 +537,28 @@ def numeric_checker(output: str, history: list = None, sources: list = None,
             f"どちらかが誤りです。出典で裏を取るか、"
             f"「符号不整合のため要確認」と明記してください。"
         )
+
+    for c in closing_date_issues(ans, today=today):
+        d = c["date"]
+        issues.append(
+            f"「{c['raw']}」の終値と書いていますが、{d.year}年{d.month}月{d.day}日は"
+            f"{c['reason']}で、株式市場は開いていません（該当箇所: …{c['context']}…）。"
+            f"年や日付を取り違えていないか、出典の日付を確かめてください。"
+        )
+
+    for y in source_year_issues(ans, src_texts):
+        if y["kind"] == "mismatch":
+            issues.append(
+                f"「{y['raw']}」を{y['year']}年の値として書いていますが、この数字がある出典に"
+                f"書かれている年は {'、'.join(f'{v}年' for v in y['source_years'])} です"
+                f"（出典: …{y['context'][:60]}…）。別の年の値を取り違えていないか確かめてください。"
+            )
+        else:
+            issues.append(
+                f"「{y['raw']}」を{y['year']}年の値として書いていますが、この数字がある出典には"
+                f"年が書かれていません（出典: …{y['context'][:60]}…）。"
+                f"年を補ったのなら、年の分かる出典で確かめるか、年が未確認であることを明記してください。"
+            )
 
     for d in dropped_supported_numbers(mask_urls(previous_output or ""), ans,
                                        findings or []):

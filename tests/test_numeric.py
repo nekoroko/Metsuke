@@ -2170,3 +2170,110 @@ class TestNikkeiReport20261227(unittest.TestCase):
         self.assertEqual(numeric.band_width(161), 1)
         self.assertEqual(numeric.band_width(60000), 10000)
         self.assertEqual(numeric.band_width(161.5), 0)
+
+
+class TestLastYearsClose20261227(unittest.TestCase):
+    """
+    2026-12-27 19:32（ReAct版）: 1年前の終値を今年の終値として報告した。
+
+    出典のスニペットに年が無く、書く側が「2026年12月26日」と補った。
+    実際は2025年12月26日の終値で、2026年12月26日は土曜（休場）。
+    数字は出典に実在するので、値の照合はすり抜けていた。
+    出典の文面は言い換えてある（数値と日付の並びだけを実測どおりにした）。
+    """
+
+    TODAY = __import__("datetime").date(2026, 12, 27)
+
+    # 年の無いスニペット（実測の形）
+    SRC_NO_YEAR = (
+        "タイトル: 日経平均は続伸、半導体株が上昇を主導\n"
+        "URL: https://example.com/news/4409138\n"
+        "概要: 26日の日経平均は続伸し、前日比342.60円高（0.68%高）の50750.39円で引けた。"
+    )
+    # 年の書かれたスニペット
+    SRC_LAST_YEAR = (
+        "タイトル: 日経平均は続伸\n"
+        "URL: https://example.com/news/4409138\n"
+        "概要: 2025年12月26日 15:30 日経平均は続伸し、前日比342.60円高の50750.39円で引けた。"
+    )
+    SRC_THIS_YEAR = (
+        "タイトル: 来週の株式相場\n"
+        "URL: https://example.com/2026/12/25/market\n"
+        "概要: 2026年12月25日の日経平均は前日比370.35円安の6万245.04円、60,245.04円で終えた。"
+    )
+
+    WRONG = (
+        "## 日経平均株価の終値（直近実績）\n"
+        "- 50,750.39円（前日比+342.60円、+0.68%）[実績]\n"
+        "  - 時点: 2026年12月26日 東京株式市場 終値\n"
+    )
+    RIGHT = (
+        "- 2026年12月25日（金）終値：60,245.04円 [実績]（前日比370.35円安）\n"
+    )
+
+    def setUp(self):
+        _stub_llm_modules()
+        from reviewers import numeric_checker
+        self.checker = numeric_checker
+
+    def _issues(self, answer, *sources):
+        history = [{"role": "result", "content": "\n---\n".join(sources)}]
+        findings = []
+        for t in sources:
+            findings.extend(numeric.collect_from_text(t, source="web_search(x)"))
+        return self.checker(output=answer, history=history, findings=findings,
+                            today=self.TODAY)["issues"]
+
+    def test_修正前の問題_値の照合だけでは通っていた(self):
+        # 値・ラベルの指摘は出ない。出るのは日付の指摘だけ
+        issues = self._issues(self.WRONG, self.SRC_NO_YEAR)
+        self.assertTrue(issues)
+        self.assertTrue(all(("土曜日" in i) or ("年が書かれていません" in i)
+                            for i in issues), issues)
+
+    def test_休場日の終値を指摘する(self):
+        issues = " ".join(self._issues(self.WRONG, self.SRC_NO_YEAR))
+        self.assertIn("2026年12月26日は土曜日", issues)
+
+    def test_出典に年が無ければ指摘する(self):
+        issues = " ".join(self._issues(self.WRONG, self.SRC_NO_YEAR))
+        self.assertIn("「50,750.39円」を2026年の値として書いていますが", issues)
+        self.assertIn("年が書かれていません", issues)
+
+    def test_出典の年が違えば指摘する(self):
+        issues = " ".join(self._issues(self.WRONG, self.SRC_LAST_YEAR))
+        self.assertIn("書かれている年は 2025年 です", issues)
+
+    # ---- 誤検知を増やさない ----
+
+    def test_正しい終値には何も言わない(self):
+        self.assertEqual(self._issues(self.RIGHT, self.SRC_THIS_YEAR), [])
+
+    def test_年を未確認と断っていれば年の指摘はしない(self):
+        answer = ("- 50,750.39円 [実績]\n"
+                  "  - 時点: 2026年12月25日 終値（年は未確認）\n")
+        self.assertEqual(self._issues(answer, self.SRC_NO_YEAR), [])
+
+    def test_予想の数字は年を突き合わせない(self):
+        answer = "- 2026年12月28日の終値は50,750.39円 [予想] 前後か\n"
+        self.assertEqual(self._issues(answer, self.SRC_NO_YEAR), [])
+
+    def test_終値と無関係な日付は休日でも指摘しない(self):
+        answer = "- 12月26日・27日は休場。次の取引日は12月28日（月）。\n"
+        self.assertEqual(numeric.closing_date_issues(answer, today=self.TODAY), [])
+
+    def test_年の無い日付は直近の過去として解く(self):
+        # 2026-12-27 に「1月2日の終値」と言えば2026年1月2日（年始の休場日）
+        out = numeric.closing_date_issues("1月2日の終値は5万円", today=self.TODAY)
+        self.assertEqual(out[0]["date"].year, 2026)
+        # 「12月30日の終値」は未来なので前年の2025年12月30日（火、営業日）
+        self.assertEqual(numeric.closing_date_issues("12月30日の終値", today=self.TODAY), [])
+
+    def test_平日の終値は指摘しない(self):
+        self.assertEqual(numeric.closing_date_issues(
+            "2026年12月25日（金）終値：60,245.04円", today=self.TODAY), [])
+
+    def test_年として数えるのは時点の形だけ(self):
+        self.assertEqual(numeric.years_in("2025年の高値を更新"), set())
+        self.assertEqual(numeric.years_in("2025年12月26日 15:30"), {2025})
+        self.assertEqual(numeric.years_in("https://example.com/2026/12/25/a"), {2026})
