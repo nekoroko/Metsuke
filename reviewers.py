@@ -2,7 +2,6 @@
 # 各レビュアーは {"verdict": "OK"|"NEEDS_REVISION", "issues": [...], "instruction": "..."} を返す
 import re
 from config import get_llm, extract_text_content, invoke_with_retry
-from datetime import datetime
 from numeric import (
     extract_numbers, find_conversion_pairs, conversion_plausible, matches_any,
     format_findings, forecast_marked_as_actual, untagged_ratio,
@@ -10,7 +9,7 @@ from numeric import (
     label_value_mismatches, candidates_for, tag_conflicts,
     appears_verbatim, labeled_values, primary_label, TRUNCATION_MARK,
     candidate_suggestion, ohlc_values, matches_bare, source_texts, mask_urls,
-    closing_date_issues, source_year_issues,
+    closing_date_issues, source_year_issues, today_label,
     computations, computation_for, operand_supported,
 )
 
@@ -250,7 +249,7 @@ def fact_checker(task: str, output: str, history: list = None,
     「履歴にあったのに回答から欠落した数値」を検出できるようにする。
     """
     llm = get_llm(temperature=0.1)
-    today = datetime.now().strftime("%Y年%m月%d日")
+    today = today_label()
     # 時系列比較のため、他レビュアーより多めの文字数・件数で履歴を渡す
     history_summary = _build_history_summary(history or [], max_entries=10, max_chars=600)
     ledger = format_findings(findings or [])

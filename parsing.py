@@ -131,3 +131,58 @@ def replace_done_body(content: str, new_body: str) -> str:
         return f"{content[:m.end()]}\nDONE: {new_body}"
 
     return f"DONE: {new_body}"
+
+
+# 書き直しのいきさつ。「先の回答」と「撤回」等が1文に揃ったものだけを起点にする
+# （「政府は法案を撤回しました」のような、報告すべき内容を消さないため）
+_PRIOR_ANSWER_RE = re.compile(
+    r"(?:先の|先ほどの|前回の|以前の|前の)(?:回答|版|レポート|報告)")
+_RETRACT_RE = re.compile(r"撤回|訂正(?:し|いた|済)|削除(?:し|いた|済)|修正(?:し|いた|済)|取り消")
+# 起点の直後に続く「また、〜も誤りであり撤回します。」
+_RETRACT_CONT_RE = re.compile(r"撤回(?:し|いた)|誤りであり|誤りでした")
+
+_OPEN, _CLOSE = "（(「『【", "）)」』】"
+
+
+def _sentences(line: str) -> list[str]:
+    """「。」で区切る。括弧や引用の中の「。」では区切らない。"""
+    out, buf, depth = [], "", 0
+    for ch in line:
+        buf += ch
+        if ch in _OPEN:
+            depth += 1
+        elif ch in _CLOSE:
+            depth = max(0, depth - 1)
+        elif ch == "。" and depth == 0:
+            out.append(buf)
+            buf = ""
+    return out + ([buf] if buf else [])
+
+
+def strip_retractions(text: str) -> str:
+    """
+    書き直した回答から「先の回答で書いた〜は撤回します」を取り除く。
+
+    読む人は前の版を見ていないので意味が通らない。しかも、取り下げたはずの
+    数字や日付が本文に残るため、数値の照合がもう一度それを指摘する（実測）。
+    全部消えてしまう場合は、元のまま返す。
+    """
+    lines = []
+    for line in (text or "").split("\n"):
+        kept, dropping = [], False
+        for sent in _sentences(line):
+            if _PRIOR_ANSWER_RE.search(sent) and _RETRACT_RE.search(sent):
+                dropping = True
+                continue
+            if dropping and _RETRACT_CONT_RE.search(sent):
+                continue
+            dropping = False
+            kept.append(sent)
+        new = "".join(kept)
+        if new != line and not new.strip(" \t　※*-・>（）()"):
+            continue                     # 記号だけになった行は残さない
+        lines.append(new)
+    result = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    if result == re.sub(r"\n{3,}", "\n\n", text or "").strip():
+        return text
+    return result or text

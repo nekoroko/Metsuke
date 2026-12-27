@@ -1550,6 +1550,18 @@ YEAR_RE = re.compile(
 _URL_YEAR_RE = re.compile(r"https?://\S*?/(?P<y>20\d{2})/\d{1,2}/")
 
 
+def today_label(now=None) -> str:
+    """
+    プロンプトに書く今日の日付。曜日まで書く。
+
+    日付だけだと LLM が曜日を推測し、日曜日を「土曜日」と書いた（実測）。
+    株価などでは、市場が開いている日かどうかの判断に使われる。
+    """
+    import datetime as _dt
+    now = now or _dt.datetime.now()
+    return f"{now:%Y年%m月%d日}（{_WEEKDAYS[now.weekday()]}曜日）"
+
+
 def years_in(text: str) -> set:
     t = text or ""
     return ({int(m.group("y")) for m in YEAR_RE.finditer(t)}

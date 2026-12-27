@@ -5,7 +5,7 @@
 // から直接この中の該当ページへ飛べるようにしてある。
 
 import { NavLink, useParams } from 'react-router-dom'
-import Markdown from 'react-markdown'
+import { Markdown } from '../components/Markdown'
 
 import { useMeta } from '../api/hooks'
 import { HELP_TOPICS, findTopic } from '../help/topics'

@@ -12,13 +12,13 @@ from reviewers import (
 import metrics
 from parsing import (
     parse_done, extract_done, extract_previous_done, find_done_entry,
-    replace_done_body,
+    replace_done_body, strip_retractions,
 )
 from numeric import (
     collect_from_text, merge_findings, format_findings, pending_event_warnings,
     claims_absence, unused_numbers, extract_numbers, mechanical_fixes, TRUNCATION_MARK,
     confirmed_from, merge_confirmed, missing_confirmed, format_confirmed,
-    append_missing_confirmed,
+    append_missing_confirmed, today_label,
     ORIGIN_SOURCE, ORIGIN_COMPUTED, ORIGIN_INTERNAL,
 )
 from datetime import datetime
@@ -55,6 +55,13 @@ _WRITE_4 = '## 期間の要求を満たしているか確認する\nタスクが
 _WRITE_5 = '## 同じ内容を繰り返し生成しない\n1回の応答につき、THOUGHTとACTION（またはDONE）はそれぞれ1回だけ\n書くこと。一度ACTION: generate_codeやACTION: tool_name(...)を書いたら、\n同じ回答の中でもう一度別のACTIONを書き直したり、同じ内容を形を変えて\n繰り返したりしないこと。DONEを出す場合も同様で、直前に別のACTIONで\n書いた内容をDONEの本文にそのまま書き写す必要はない。すでに結論が\n出ているなら、それ以上検討し直さず、そのままDONEで終えること。\n'
 
 _SEARCH_6 = '## 株価を調べるときの手順\n「直近1週間」等の値動きを問われた場合、単発の株価1点で済ませないこと。\n日次の時系列（クエリ例:「（対象名） 株価 推移」「（対象名） 株価 時系列」）を\n取得し、急騰・急落・高値安値の更新があれば必ず回答に反映すること。\n「いつ時点か」「どの市場・通貨か」が分からない株価は採用しないこと。\n'
+
+# 差し戻し文の末尾に付ける
+REWRITE_RULE = (
+    "\n最終回答だけを読む人に向けて、直した後の内容だけを書いてください。"
+    "読む人は前の版を見ていません。「先の回答を撤回します」「訂正しました」のような"
+    "書き直しのいきさつや、取り下げた数字は本文に書かないでください。"
+)
 
 # 設定で Web を止めているときだけ入れる
 SECTION_NO_WEB = (
@@ -179,7 +186,7 @@ def build_system_prompt(step_count: int = 0, max_steps: int = 10,
     tool_names = get_tool_names()
     web = web_access_enabled()
     workspace = build_workspace_context()
-    today = datetime.now().strftime("%Y年%m月%d日")
+    today = today_label()
     current_year = datetime.now().year
     current_month = datetime.now().month
     remaining = max_steps - step_count
@@ -943,6 +950,17 @@ def correct_step(state: AgentState) -> AgentState:
         }, "correct", "スキップ", "critic",
             note="履歴にDONE本文が見つからない", skipped=True)
 
+    # 書き直した版に残る「先の回答を撤回します」を、照合の前に外す
+    if _extract_previous_done(state["history"]):
+        cleaned = strip_retractions(done_content)
+        if cleaned != done_content:
+            history = list(state["history"])
+            idx, _ = find_done_entry(history)
+            history[idx] = {**history[idx], "content": replace_done_body(
+                history[idx]["content"], cleaned)}
+            state = {**state, "history": history}
+            done_content = cleaned
+
     try:
         result = numeric_checker(
             output=done_content,
@@ -1094,7 +1112,7 @@ def correct_step(state: AgentState) -> AgentState:
             "これは候補ではありません。上の【置換候補】で足りない場合に、"
             "この中から該当するものを探してください。\n" + ledger + "\n----"
         )
-    feedback += "\n訂正した上で、再度DONEで最終回答を出してください。"
+    feedback += "\n訂正した上で、再度DONEで最終回答を出してください。" + REWRITE_RULE
 
     return _with_trace(state, {
         **state,
@@ -1202,6 +1220,7 @@ def critic_step(state: AgentState) -> AgentState:
         feedback_content += f"- {issue}\n"
     if aggregated["instruction"]:
         feedback_content += f"\n## 指示\n{aggregated['instruction']}\n"
+    feedback_content += REWRITE_RULE
 
     new_history = state["history"] + [{
         "role": "result", "origin": ORIGIN_INTERNAL,

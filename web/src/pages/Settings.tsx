@@ -486,10 +486,22 @@ function SearchSection() {
     if (settings.data) setProvider(settings.data.search_provider ?? 'duckduckgo')
   }, [settings.data])
 
+  const [error, setError] = useState('')
+
   const current = PROVIDERS.find((p) => p.key === provider)
+  const active = PROVIDERS.find((p) => p.key === (settings.data?.search_provider ?? 'duckduckgo'))
+  // 選んだだけでは効かない。「使わない」を選んで保存し忘れると、止めたつもりで検索が動く
+  const dirty = !!settings.data
+    && (provider !== active?.key || Object.values(values).some((v) => v !== ''))
 
   async function save() {
-    await api.settings.put({ search_provider: provider, ...values })
+    setError('')
+    try {
+      await api.settings.put({ search_provider: provider, ...values })
+    } catch (e) {
+      setError(`保存できませんでした: ${e instanceof Error ? e.message : String(e)}`)
+      return
+    }
     invalidate(keys.settings)
     invalidate(keys.meta)          // サイドバーの検索プロバイダ表示も変わる
     setValues({})
@@ -505,12 +517,20 @@ function SearchSection() {
           <h2 className="page-title">検索</h2>
         </div>
         <div className="page-header-actions">
-          {saved && <Tag kind="neutral">保存しました</Tag>}
+          {dirty ? <Tag kind="accent">未保存</Tag> : saved && <Tag kind="neutral">保存しました</Tag>}
           <button className="btn btn-primary" onClick={() => void save()}>💾 保存</button>
         </div>
       </header>
       <div className="page-body">
         <div className="form-grid">
+          {error && <div className="notice">{error}</div>}
+          {dirty && (
+            <div className="notice">
+              <strong>まだ保存していません。</strong>
+              {provider !== active?.key && <>いま動いている設定は「{active?.label}」です。</>}
+              右上の「保存」を押すと切り替わります。
+            </div>
+          )}
           <div className="field">
             <label htmlFor="sp">検索プロバイダ</label>
             <select id="sp" className="input" value={provider} onChange={(e) => setProvider(e.target.value)}>

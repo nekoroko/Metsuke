@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, RotateCcw, Square } from 'lucide-react'
-import Markdown from 'react-markdown'
+import { Markdown } from '../components/Markdown'
 
 import { api, subscribeRun } from '../api/client'
 import { SplitPane } from '../components/SplitPane'
