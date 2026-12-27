@@ -2510,3 +2510,25 @@ class TestConsultedUrls(unittest.TestCase):
         out = self.executor._append_consulted_urls(
             "出典: https://example.com/a と https://example.com/b.pdf", self.state)
         self.assertNotIn("参照したページ", out)
+
+
+class TestRelativeSearchUrls(unittest.TestCase):
+    """検索結果に転送用の相対パス（/go/v1/…）が入り、出典一覧に開けないURLが並んだ"""
+
+    def setUp(self):
+        _stub_llm_modules()
+
+    def test_開けないURLは出典一覧に載せない(self):
+        import executor
+        state = {"history": [{"role": "result", "content":
+                              "タイトル: a\nURL: /go/v1/AUsAi5qSDRK\n概要: x\n---\n"
+                              "タイトル: b\nURL: https://example.com/b\n概要: y"}],
+                 "sources": []}
+        out = executor._append_consulted_urls("本文", state)
+        self.assertNotIn("/go/v1/", out)
+        self.assertIn("https://example.com/b", out)
+
+    def test_検索結果に開けないURLの行を出さない(self):
+        import tools
+        self.assertEqual(tools._url_line("/go/v1/AUsAi5q"), "")
+        self.assertEqual(tools._url_line("https://example.com/a"), "URL: https://example.com/a\n")

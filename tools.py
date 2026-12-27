@@ -232,6 +232,20 @@ def fetch_url(url: str) -> str:
 
 # ===== Web検索: プロバイダごとの実装 =====
 
+def _url_line(href: str) -> str:
+    """
+    検索結果の URL 行。開ける URL（http/https）でなければ行ごと出さない。
+
+    DuckDuckGo の結果に、検索サイト内の転送用の相対パス（/go/v1/…）が
+    入ることがある（実測）。元の URL には戻せず、そのまま載せると
+    取得にも失敗し、出典の一覧に開けない URL が並ぶ。
+    """
+    href = (href or "").strip()
+    if href.startswith(("http://", "https://")):
+        return f"URL: {href}\n"
+    return ""
+
+
 def _search_duckduckgo(query: str) -> str:
     """DuckDuckGoで検索（APIキー不要、デフォルト）"""
     try:
@@ -242,8 +256,8 @@ def _search_duckduckgo(query: str) -> str:
                 snippet = r.get('body', '')[:200]
                 results.append(
                     f"タイトル: {r.get('title', '')}\n"
-                    f"URL: {r.get('href', '')}\n"
-                    f"概要: {snippet}"
+                    + _url_line(r.get('href', ''))
+                    + f"概要: {snippet}"
                 )
         if results:
             return "\n---\n".join(results)

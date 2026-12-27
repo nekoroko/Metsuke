@@ -149,7 +149,8 @@ def consulted_urls(final_state: dict) -> list[tuple[str, str]]:
         hits += _re.findall(r"^URL:\s*(\S+)", e.get("content", "") or "", _re.MULTILINE)
     out, seen = [], set()
     for url, kind in [(u, "本文を取得") for u in fetched] + [(u, "検索結果") for u in hits]:
-        if url and url not in seen:
+        # 開けないもの（検索サイトの転送用の相対パス /go/v1/… など）は載せない
+        if url and url.startswith(("http://", "https://")) and url not in seen:
             seen.add(url)
             out.append((url, kind))
     return out
