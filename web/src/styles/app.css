@@ -681,6 +681,8 @@ textarea.input { font-family: 'Roboto Mono', ui-monospace, monospace; font-size:
 .run-header { flex: none; }
 
 .split { display: flex; flex: 1; min-height: 0; min-width: 0; }
+/* ツールの実行は欄が1つだけ */
+.run-single { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .split-left { flex: none; min-width: 0; display: flex; }
 .split-right { flex: 1; min-width: 0; display: flex; }
 
@@ -708,6 +710,16 @@ textarea.input { font-family: 'Roboto Mono', ui-monospace, monospace; font-size:
 }
 .pane-fixed { flex: none; }        /* ③ スクロールしない */
 .pane-scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--space-4); }
+
+/* ツールの標準出力。表の桁揃えや区切り線を崩さないよう、そのまま等幅で出す */
+.tool-output {
+  margin: 0;
+  font: 400 12.5px/1.6 'Roboto Mono', ui-monospace, Menlo, Consolas, monospace;
+  white-space: pre; overflow-x: auto;
+  background: var(--color-surface); padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-divider);
+}
+.tool-stderr { margin-top: 12px; color: var(--color-danger, #b42318); white-space: pre-wrap; }
 
 .reviewer-list { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 6px; }
 

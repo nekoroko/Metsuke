@@ -91,7 +91,11 @@ export function Shell({ children }: { children: ReactNode }) {
                 <Tag kind="accent">隔離なし（VMのみ）</Tag>
               ) : (
                 <Tag kind={meta.data?.podman_ok ? 'neutral' : 'accent'}>
-                  {meta.data?.podman_ok ? 'Podman OK' : 'Podman 未構築 →'}
+                  {meta.data?.podman_ok
+                    ? 'Podman OK'
+                    : meta.data?.sandbox_state === 'stale'
+                      ? 'Podman 要再構築 →'
+                      : 'Podman 未構築 →'}
                 </Tag>
               )}
             </Link>

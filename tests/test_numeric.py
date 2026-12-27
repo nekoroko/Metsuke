@@ -2080,3 +2080,93 @@ class TestUrlNoiseInAnswer(unittest.TestCase):
             "出典: https://ex.example/a?p=50%25 のみ。",
             [{"raw": "50%", "label": "利益率", "value_type": "actual"}])
         self.assertEqual([g["raw"] for g in gone], ["50%"])
+
+
+class TestNikkeiReport20261227(unittest.TestCase):
+    """
+    2026-12-27 の日経平均レポート（DuckDuckGo検索）で出た誤検知2件。
+
+    1. 「米国10年債利回り5.04％」を、出典の「日本10年債利回り2.720％」へ
+       置き換えるよう指摘した。ラベルが数字で切れて「年債利回り」になり、
+       米国と日本の区別が落ちていた。
+    2. 「『161円台』等の丸めた表現は行わず」の 161円 を出典に無いと判定し、
+       注記の挿入で本文が「161円（出典未確認）台」と割れた。出典の
+       「161.75〜89円」は単位が後ろにしか付かず、161.75 を拾えていなかった。
+
+    出典の文面は言い換えてある（数値と並びだけを実測どおりにした）。
+    """
+
+    SOURCES = [
+        "為替と株価のまとめ。25日の日経平均の終値は60,245.04円。"
+        "ドル円は25日17時時点で161.75〜89円で推移。",
+        "週間展望。日本10年債利回りは2.720％。米国10年債：5.04％（12/24、米財務省）。"
+        "原油はWTI 83.18ドル、Brent 90.11ドル。",
+    ]
+
+    ANSWER = (
+        "* 日本10年国債利回り：2.720％ [実績]\n"
+        "* 米国10年債利回り5.04％ [実績]\n"
+        "* ドル円：161.75〜89円 [実績]\n"
+        "* 金融株：日本10年債利回り2.720％ [実績]、米国10年債利回り5.04％ [実績]が支援材料。\n"
+        "* ドル円は「161.75〜89円」[実績]であり、「161円台」等の丸めた表現や換算は行わず、"
+        "この範囲をそのまま採用した。\n"
+    )
+
+    def setUp(self):
+        _stub_llm_modules()
+        from reviewers import numeric_checker
+        self.checker = numeric_checker
+        self.history = [{"role": "result", "content": t} for t in self.SOURCES]
+        self.findings = []
+        for t in self.SOURCES:
+            self.findings.extend(numeric.collect_from_text(t, source="web_search(x)"))
+
+    def _issues(self, answer):
+        return self.checker(output=answer, history=self.history,
+                            findings=self.findings)["issues"]
+
+    def test_範囲表記の前の値も単位付きで拾う(self):
+        raws = [n["raw"] for n in numeric.extract_numbers("ドル円は161.75〜89円。")]
+        self.assertIn("161.75円", raws)
+        vals = [n["value"] for n in numeric.extract_numbers("3〜5兆円")]
+        self.assertIn(3e12, vals)
+
+    def test_国の違う同名ラベルを突き合わせない(self):
+        issues = " ".join(self._issues(self.ANSWER))
+        self.assertNotIn("2.720％ です", issues)
+        self.assertNotIn("年債利回り」の値が出典と違います", issues)
+
+    def test_台の付いた丸めは出典の値で裏付けられる(self):
+        issues = " ".join(self._issues(self.ANSWER))
+        self.assertNotIn("「161円」", issues)
+
+    def test_修正後の回答に指摘が残らない(self):
+        self.assertEqual(self._issues(self.ANSWER), [])
+
+    def test_本文を割らない(self):
+        fixed, _ = numeric.mechanical_fixes(self.ANSWER, self.findings, self.history)
+        self.assertNotIn("161円" + numeric.UNVERIFIED_MARK, fixed)
+        self.assertIn("「161円台」", fixed)
+
+    # ---- 本物の誤りは今までどおり捕まえる ----
+
+    def test_同じ国のラベルで値が違えば指摘する(self):
+        # 日本国債の利回りとして米国債の値を書いた
+        issues = " ".join(self._issues("日本10年債利回り5.04％ [実績]"))
+        self.assertIn("値が出典と違います", issues)
+        self.assertIn("2.720％", issues)
+
+    def test_出典に無い利回りは指摘する(self):
+        issues = " ".join(self._issues("米国10年債利回り：4.10％ [実績]"))
+        self.assertIn("4.10％", issues)
+
+    def test_裏付けの無い台は指摘し_注記は台の後ろに付ける(self):
+        answer = "ドル円は170円台 [実績] で推移した。"
+        self.assertIn("「170円」", " ".join(self._issues(answer)))
+        fixed, _ = numeric.mechanical_fixes(answer, self.findings, self.history)
+        self.assertIn("170円台" + numeric.UNVERIFIED_MARK, fixed)
+
+    def test_台の幅は末尾のゼロで決まる(self):
+        self.assertEqual(numeric.band_width(161), 1)
+        self.assertEqual(numeric.band_width(60000), 10000)
+        self.assertEqual(numeric.band_width(161.5), 0)

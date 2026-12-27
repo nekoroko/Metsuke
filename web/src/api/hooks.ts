@@ -82,6 +82,11 @@ export function useRunTool() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: string) => api.tools.run(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: keys.executions }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: keys.executions })
+      // 初回の実行でサンドボックスのイメージが作られる。サイドバーの
+      // 「Podman 未構築」が実行前の状態のまま残らないよう取り直す
+      qc.invalidateQueries({ queryKey: keys.meta })
+    },
   })
 }

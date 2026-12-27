@@ -91,6 +91,28 @@ def normalize_unit(unit: str) -> str:
     return _UNIT_ALIASES.get(unit, unit)
 
 
+# 範囲表記の前半（「161.75〜89円」の「161.75〜」）。後ろに単位付きの値が続くときだけ使う
+_RANGE_HEAD_RE = re.compile(
+    r"(?<![\d.,])(?P<n>\d[\d,]*(?:\.\d+)?)(?P<s>兆|億|万|千|조|억|만|천)?\s*[〜～~]\s*"
+)
+
+# 「161円台」の「台」。この直後で数値を区切ると、注記の挿入で語が割れる
+BAND_SUFFIX = "台"
+
+
+def band_width(value: float) -> float:
+    """「161円台」なら1、「6万円台」なら1万。末尾のゼロの桁で幅を決める。"""
+    v = abs(value)
+    if v != int(v) or v == 0:
+        return 0.0
+    width = 1
+    n = int(v)
+    while n % 10 == 0:
+        n //= 10
+        width *= 10
+    return float(width)
+
+
 def extract_numbers(text: str) -> list[dict]:
     """
     単位付きの数値を抽出する。
@@ -106,14 +128,32 @@ def extract_numbers(text: str) -> list[dict]:
         return []
     out = []
     for m in TOKEN_RE.finditer(text):
+        unit = normalize_unit(m.group("unit"))
+        # 「161.75〜89円」のような範囲表記は、単位が後ろの値にしか付かない。
+        # 前の値を拾わないと、出典にある 161.75円 が照合の母集団から漏れ、
+        # 回答の「161円台」が「出典に無い」と判定される（実測）
+        r = _RANGE_HEAD_RE.search(text, max(0, m.start() - 24), m.start())
+        if r and r.end() == m.start() and not m.group("sign"):
+            scale = r.group("s") or (m.group("s1") if not m.group("n2") else None)
+            out.append({
+                "raw": r.group("n") + (scale or "") + m.group("unit"),
+                "value": _to_value(None, r.group("n"), scale, None, None),
+                "unit": unit,
+                "context": _context(text, r.start(), m.end()),
+                "start": r.start(),
+                "end": r.start() + len(r.group("n") + (r.group("s") or "")),
+                "band": False,
+            })
         out.append({
             "raw": m.group(0).strip(),
             "value": _to_value(m.group("sign"), m.group("n1"), m.group("s1"),
                                m.group("n2"), m.group("s2")),
-            "unit": normalize_unit(m.group("unit")),
+            "unit": unit,
             "context": _context(text, *m.span()),
             "start": m.start(),
             "end": m.end(),
+            # 「161円台」「6万円台」。値ではなく帯を指している
+            "band": text[m.end():m.end() + 1] == BAND_SUFFIX,
         })
     return out
 
@@ -177,10 +217,15 @@ def matches_any(entry: dict, candidates: list[dict]) -> bool:
     完全一致だけを要求すると「約84兆ウォン」と「84兆1693億ウォン」が別物になり
     誤検出だらけになるため、相対誤差 MATCH_TOLERANCE 以内なら同一とみなす。
     """
+    width = band_width(entry["value"]) if entry.get("band") else 0.0
     for c in candidates:
         if c["unit"] != entry["unit"]:
             continue
         if entry["value"] == c["value"]:
+            return True
+        # 「161円台」は 161.75円 を、「6万円台」は 65,000円 を指しうる
+        lo = entry["value"]
+        if width and lo >= 0 and lo <= c["value"] < lo + width:
             return True
         scale = max(abs(entry["value"]), abs(c["value"]))
         if scale and abs(entry["value"] - c["value"]) / scale <= MATCH_TOLERANCE:
@@ -548,7 +593,7 @@ CURRENCY_CODES = {"KRW": "ウォン", "JPY": "円", "USD": "ドル"}
 LABEL_MAX = 12
 
 # ラベルの区切りになる文字（この手前までをラベルとみなす）
-_LABEL_STOP = "。．.、,，:：（）()「」『』/／|｜\n\t 　*-–—"
+_LABEL_STOP = "。．.、,，:：（）()「」『』/／|｜\n\t 　*-–—〜～~"
 _LABEL_PARTICLES = ("は", "が", "を", "の", "も", "で", "に", "と")
 
 
@@ -592,7 +637,8 @@ def label_after(text: str, end: int) -> str:
 
 # 数値の後ろに来る文末表現はラベルではない
 _NON_LABELS = ("です", "でした", "だった", "でしたが", "となった", "になった",
-               "であり", "となり", "から", "まで", "ほど", "程度", "以上", "以下")
+               "であり", "となり", "から", "まで", "ほど", "程度", "以上", "以下",
+               "台", "台等", "前後")
 
 # 「約650%」の「約」のような数量修飾語はラベルではない。これをラベルとして
 # 扱うと、文書中に何度も出てくる「約」が別々の値と結び付き、正しい記述が
@@ -612,6 +658,45 @@ def _clean_label(label: str) -> str:
     if label in _NON_LABELS or label.endswith(("です", "でした", "ました", "だった")):
         return ""
     return label
+
+
+def label_qualifier(text: str, start: int) -> str:
+    """
+    ラベルの前に、数字をはさんで付いている限定語を返す。
+
+    「米国10年債利回り5.04％」のラベルは数字で切れて「年債利回り」になり、
+    「日本10年債利回り2.720％」と同じラベルに見える。実測で、正しい米国債の
+    利回りを日本国債の値へ置き換えるよう指摘した。切れた先の「米国10」を
+    限定語として持ち、照合側で食い違えば別の項目とみなす。
+
+    数字の直後が桁や単位なら、それは別の値（「41.74億売買代金」）であって
+    限定語ではない。
+    """
+    head = (text or "")[:start]
+    i = len(head)
+    # ラベル本体を飛ばす
+    while i > 0 and not (head[i - 1] in _LABEL_STOP or head[i - 1].isdigit()):
+        i -= 1
+    if i == 0 or not head[i - 1].isdigit():
+        return ""
+    after_digits = head[i:i + 1]
+    j = i
+    while j > 0 and (head[j - 1].isdigit() or head[j - 1] in ".,"):
+        j -= 1
+    if after_digits and (after_digits in _SCALE_CHARS or re.match(_UNITS, head[i:])):
+        return ""
+    k = j
+    while k > 0 and j - k < LABEL_MAX and not (head[k - 1] in _LABEL_STOP
+                                                or head[k - 1].isdigit()):
+        k -= 1
+    return head[k:i].strip()
+
+
+def _qualifiers_conflict(a: str, b: str) -> bool:
+    """限定語が両方あり、どちらも他方の末尾になっていなければ別の項目。"""
+    if not a or not b:
+        return False
+    return not (a.endswith(b) or b.endswith(a))
 
 
 def primary_label(entry: dict) -> str:
@@ -634,6 +719,7 @@ def labeled_values(text: str) -> list[dict]:
             "unit": n["unit"],
             "label_before": _clean_label(label_before(text, n["start"])),
             "label_after": _clean_label(label_after(text, n["end"])),
+            "qualifier": label_qualifier(text, n["start"]),
             "context": n["context"],
         })
     return out
@@ -889,7 +975,9 @@ def label_value_mismatches(answer: str, findings: list, source_text="") -> list[
             continue
 
         # (3) 同じラベルが出典にあるのに、値が違う
-        same_label = [s for s in source if labels & _labels_of(s)]
+        same_label = [s for s in source if labels & _labels_of(s)
+                      and not _qualifiers_conflict(a.get("qualifier", ""),
+                                                   s.get("qualifier", ""))]
         if same_label:
             if any(s["unit"] == a["unit"] and matches_any(a, [s]) for s in same_label):
                 continue
@@ -1154,9 +1242,11 @@ def mechanical_fixes(answer: str, findings: list, history: list = None) -> tuple
     for n in sorted(extract_numbers(mask_urls(text)), key=lambda x: x["end"], reverse=True):
         if matches_any(n, known):
             continue
-        if text[n["end"]:n["end"] + len(UNVERIFIED_MARK)] == UNVERIFIED_MARK:
+        # 「161円台」を「161円（出典未確認）台」と割らない
+        end = n["end"] + (len(BAND_SUFFIX) if n.get("band") else 0)
+        if text[end:end + len(UNVERIFIED_MARK)] == UNVERIFIED_MARK:
             continue
-        text = text[:n["end"]] + UNVERIFIED_MARK + text[n["end"]:]
+        text = text[:end] + UNVERIFIED_MARK + text[end:]
         applied.append(f"「{n['raw']}」に{UNVERIFIED_MARK}を付けました（出典に見当たらないため）")
 
     return text, applied

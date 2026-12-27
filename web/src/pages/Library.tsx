@@ -224,6 +224,8 @@ function ToolEditor({
       setResult(await api.preview({ code, network }))
     } finally {
       setBusy(false)
+      // 初回のプレビューでイメージが作られるので、サイドバーの状態を取り直す
+      invalidate(keys.meta)
     }
   }
 

@@ -49,7 +49,7 @@ LLMに任せず、数値と単位を機械的に照合しています（経緯�
 
 ## 構成の選び方
 
-AIが書いたコードを、何で隔離して動かすかで4通りあります。
+AIが書いたコードを、何で隔離して動かすかで5通りあります。
 
 | 構成 | 隔離 | 導入の手間 | 状態 |
 |---|---|---|---|
@@ -57,7 +57,7 @@ AIが書いたコードを、何で隔離して動かすかで4通りありま�
 | Windows + Podman Desktop | Podman（中で WSL2 を使う） | 中 | 未確認 |
 | VM のみ（Podman 無し） | VM | 小 | 未確認。`METSUKE_SANDBOX=none` で起動 |
 | Linux + Podman | Podman | 小 | 未確認 |
-| macOS + Podman Desktop | Podman（中で VM を使う） | 中 | 未確認。Intel Mac には注意点あり（下記） |
+| macOS + Podman Desktop | Podman（中で VM を使う） | 中 | 一部確認。Intel Mac で、ツールの生成と実行を確認（スケジュール実行などは未確認）。Intel Mac には注意点あり（下記） |
 
 LLM はどの構成でも、同じマシンでも別のマシン（推論サーバー）でも構いません。
 **Intel Mac の場合**: LM Studio は Intel Mac に対応していません（Apple Silicon のみ）。

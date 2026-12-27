@@ -64,6 +64,7 @@ export function RunDetailPage() {
           // 完了したら一覧側も更新する（ポーリングはしない）
           invalidate(keys.executions)
           invalidate(keys.execution(execId))
+          invalidate(keys.meta)
           return { ...prev, status: e.status, stdout: e.stdout }
         }
         return prev
@@ -101,6 +102,11 @@ export function RunDetailPage() {
   const maxSteps = exec.max_steps || 0
   const currentStep = steps.filter((s) => s.role === 'assistant').length
 
+  // ツールの実行は、生成したPythonを1回動かすだけ。LLMもレビュアーも
+  // ステップも無いので、エージェント用の欄は出さない。出力は表の桁揃えや
+  // 「====」の区切り線を含むので、Markdownとして解釈せずそのまま見せる
+  const isTool = exec.exec_type === 'tool'
+
   function setView(v: View) {
     params.set('view', v)
     setParams(params, { replace: true })
@@ -119,7 +125,7 @@ export function RunDetailPage() {
   const finalPane = (
     <div className="pane">
       <div className="pane-head">
-        <Kicker>最終結果 / Final Answer</Kicker>
+        <Kicker>{isTool ? '出力 / Output' : '最終結果 / Final Answer'}</Kicker>
         <div className="row" style={{ gap: 6 }}>
           {stdout && (
             <button className="btn btn-ghost btn-sm" onClick={() => void navigator.clipboard.writeText(stdout)}>
@@ -129,16 +135,18 @@ export function RunDetailPage() {
           {stdout && (
             <a
               className="btn btn-ghost btn-sm"
-              href={URL.createObjectURL(new Blob([stdout], { type: 'text/markdown' }))}
-              download={`exec_${exec.id}.md`}
+              href={URL.createObjectURL(new Blob([stdout], { type: isTool ? 'text/plain' : 'text/markdown' }))}
+              download={`exec_${exec.id}.${isTool ? 'txt' : 'md'}`}
             >
-              ↧ Markdown
+              {isTool ? '↧ テキスト' : '↧ Markdown'}
             </a>
           )}
         </div>
       </div>
       <div className="pane-scroll">
-        {stdout ? (
+        {stdout && isTool ? (
+          <pre className="tool-output">{stdout}</pre>
+        ) : stdout ? (
           <div className="final-body">
             <Markdown>{stdout}</Markdown>
           </div>
@@ -152,7 +160,9 @@ export function RunDetailPage() {
             実行が完了すると、ここに最終結果が出ます。
           </div>
         )}
-        {exec.stderr && <div className="notice" style={{ marginTop: 12 }}>{exec.stderr}</div>}
+        {exec.stderr && (isTool
+          ? <pre className="tool-output tool-stderr">{exec.stderr}</pre>
+          : <div className="notice" style={{ marginTop: 12 }}>{exec.stderr}</div>)}
       </div>
     </div>
   )
@@ -285,8 +295,8 @@ export function RunDetailPage() {
             {hhmmss(exec.started_at)}
           </div>
         </div>
-        <span className="vrule" />
-        <div>
+        {!isTool && <span className="vrule" />}
+        {!isTool && <div>
           <Kicker>Model</Kicker>
           <div className="row" style={{ marginTop: 4 }}>
             <span className="model-chip">
@@ -299,19 +309,19 @@ export function RunDetailPage() {
               {exec.llm_info?.disable_thinking === 'false' ? ' · Extended Thinking' : ''}
             </span>
           </div>
-        </div>
+        </div>}
         <div style={{ flex: 1 }} />
         <div className="row">
           <StatusTag status={live.status ?? exec.status} />
           {isRunning && <span className="run-meta" style={{ margin: 0 }}>{elapsed(exec.started_at)}</span>}
         </div>
-        <div className="seg">
+        {!isTool && <div className="seg">
           {(['timeline', 'graph', 'trace'] as View[]).map((v) => (
             <button key={v} className={`seg-opt${view === v ? ' on' : ''}`} onClick={() => setView(v)}>
               {v === 'timeline' ? 'タイムライン' : v === 'graph' ? 'グラフ' : '生ログ'}
             </button>
           ))}
-        </div>
+        </div>}
         {isRunning ? (
           <button
             className="btn btn-secondary btn-sm"
@@ -322,19 +332,23 @@ export function RunDetailPage() {
           >
             <Square size={12} style={{ marginRight: 5 }} />停止
           </button>
-        ) : (
+        ) : isTool ? null : (
           <button className="btn btn-secondary btn-sm" onClick={() => void rerunWithOtherModel()}>
             <RotateCcw size={12} style={{ marginRight: 5 }} />別モデルで再実行
           </button>
         )}
       </header>
 
-      <SplitPane
-        storageKey="runDetail.leftWidth"
-        defaultLeft={560}
-        left={finalPane}
-        right={workPane}
-      />
+      {isTool ? (
+        <div className="run-single">{finalPane}</div>
+      ) : (
+        <SplitPane
+          storageKey="runDetail.leftWidth"
+          defaultLeft={560}
+          left={finalPane}
+          right={workPane}
+        />
+      )}
     </div>
   )
 }
