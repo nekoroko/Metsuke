@@ -11,6 +11,7 @@
 #     （パス誤りによる削除など）ため、爆発半径を限定する価値がある
 #   - run_shell だけが無防備に残る状態を避ける
 import subprocess
+import sys
 import tempfile
 import threading
 import os
@@ -19,7 +20,16 @@ from paths import BASE_DIR, DB_PATH
 from tool_runtime import requirements_hash
 from settings_store import read_settings
 
+# コンテナの中から見た作業ディレクトリ。AIへの指示（ai_creator.py）もこのパスを前提にしている。
 WORKSPACE = "/tmp/agent_workspace"
+
+# ホスト側の作業ディレクトリ。既定はコンテナ内と同じパス。
+#
+# macOS の /tmp はリンクなので、マウントするときは実パス（/private/tmp/…）に
+# 読み替える（_host_path）。それでも VM から見えない場所に置きたくない場合は、
+# VM と共有されている場所（例: ~/metsuke-workspace）を METSUKE_WORKSPACE で
+# 指定する。コンテナ内のパスは変わらない。
+HOST_WORKSPACE = os.environ.get("METSUKE_WORKSPACE") or WORKSPACE
 
 # requirements-tools.txt のライブラリを同梱した専用イメージ（Containerfile参照）。
 # 素の python:3.12-slim だと pandas/requests/ddgs 等が入っておらず、
@@ -36,6 +46,36 @@ _IMAGE_IS_USER_MANAGED = bool(os.environ.get("AGENT_SANDBOX_IMAGE"))
 IMAGE_LABEL = "agent-studio.tools-hash"
 
 BUILD_TIMEOUT = 900
+
+# --- 実行モード ---
+#
+# 既定は "podman"（すべての実行をコンテナに閉じ込める）。
+#
+# METSUKE_SANDBOX=none を指定すると、コンテナを使わずにこのマシンで直接
+# 実行する。**VM の中など、マシンそのものが使い捨ての隔離環境になっている
+# ときだけ**使うこと。Podman の導入が要らなくなる代わりに、次の制限が
+# すべて無くなる:
+#   - 通信の遮断（エージェントが組んだコードも外へ通信できる）
+#   - ファイルの見える範囲（このユーザーが読めるものは全部読める。設定DBも含む）
+#   - 読み取り専用のルートFS・メモリ/プロセス数の上限
+# 残るのはタイムアウトと、作業ディレクトリを cwd にすることだけ。
+#
+# 画面や API からは切り替えられない（環境変数だけ）。API には認証が無いので、
+# 画面から隔離を外せる作りにすると、LAN 上の誰かが外せることになるため。
+MODE_PODMAN = "podman"
+MODE_NONE = "none"
+
+
+def sandbox_mode() -> str:
+    """現在の実行モード。毎回環境変数を読む（テストで切り替えられるように）。"""
+    value = (os.environ.get("METSUKE_SANDBOX") or "").strip().lower()
+    return MODE_NONE if value == MODE_NONE else MODE_PODMAN
+
+
+DIRECT_MODE_WARNING = (
+    "METSUKE_SANDBOX=none: コンテナを使わずにこのマシンで直接実行しています。"
+    "通信の遮断・ファイルの隔離はありません。VM など使い捨ての環境でだけ使ってください。"
+)
 
 # 複数のプレビューが同時に走ったときに、ビルドが二重起動しないようにする
 _build_lock = threading.Lock()
@@ -60,6 +100,7 @@ SANDBOX_ENV_KEYS = {
     "google_api_key": "GOOGLE_API_KEY",
     "google_cse_id": "GOOGLE_CSE_ID",
     "brave_api_key": "BRAVE_API_KEY",
+    "searxng_url": "SEARXNG_URL",
 }
 
 # 実行経路ごとの権限。どこまで許すかをここに集約する。
@@ -111,6 +152,10 @@ def ensure_sandbox_image(force: bool = False) -> dict:
 
     戻り値: {"ok": bool, "built": bool, "message": str}
     """
+    if sandbox_mode() == MODE_NONE:
+        # 直接実行モードではイメージを使わない
+        return {"ok": True, "built": False, "message": ""}
+
     if _IMAGE_IS_USER_MANAGED and not force:
         # ユーザー管理のイメージには触れない
         return {"ok": True, "built": False, "message": ""}
@@ -160,7 +205,10 @@ def image_status() -> dict:
     UI表示用。イメージの状態を返す。
       state: "ready"（最新） / "stale"（再ビルド要） / "missing"（未ビルド）
              / "user_managed"（ユーザー管理のため対象外）
+             / "direct"（METSUKE_SANDBOX=none。コンテナを使わない）
     """
+    if sandbox_mode() == MODE_NONE:
+        return {"state": "direct", "image": "", "warning": DIRECT_MODE_WARNING}
     if _IMAGE_IS_USER_MANAGED:
         return {"state": "user_managed", "image": SANDBOX_IMAGE}
 
@@ -284,6 +332,18 @@ def configured_mounts() -> list:
     return parse_mounts(read_settings().get("sandbox_extra_mounts", ""))
 
 
+def _host_path(path: str) -> str:
+    """
+    マウントするホスト側のパスを、リンクを解いた実パスにする。
+
+    macOS の /tmp は /private/tmp へのリンクで、Podman が動く VM
+    （podman machine）に共有されるのは /private 側だけ。リンクのまま渡すと
+    VM の中で「statfs /tmp/agent_workspace: no such file or directory」になる
+    （Intel Mac の実機で確認）。Linux では /tmp は実ディレクトリなので変わらない。
+    """
+    return os.path.realpath(os.path.expanduser(path))
+
+
 def _build_podman_args(container_argv: list, network: bool,
                        writable_workspace: bool, env: dict, extra_mounts: list) -> list:
     """podman run の引数列を組み立てる"""
@@ -303,11 +363,11 @@ def _build_podman_args(container_argv: list, network: bool,
         args += ["--network", "none"]
 
     mode = "rw" if writable_workspace else "ro"
-    args += ["-v", f"{WORKSPACE}:{WORKSPACE}:{mode}{_MOUNT_LABEL}"]
+    args += ["-v", f"{_host_path(HOST_WORKSPACE)}:{WORKSPACE}:{mode}{_MOUNT_LABEL}"]
 
     # 設定された追加マウント + 呼び出し側が指定した分
     for host_path, container_path, mount_mode in configured_mounts() + list(extra_mounts or []):
-        args += ["-v", f"{host_path}:{container_path}:{mount_mode}{_MOUNT_LABEL}"]
+        args += ["-v", f"{_host_path(host_path)}:{container_path}:{mount_mode}{_MOUNT_LABEL}"]
 
     # 設定DB（agent_studio.db）にはLLMプロバイダのAPIキーも平文で同居しているため、
     # DBそのものは絶対にマウントしない。必要なキーだけを個別に環境変数で渡す。
@@ -318,12 +378,67 @@ def _build_podman_args(container_argv: list, network: bool,
     return args
 
 
+def _direct_env(env: dict) -> dict:
+    """
+    直接実行モードで子プロセスに渡す環境変数。
+
+    ホストの環境変数をそのまま継がない（LLM の API キーなどを環境変数で
+    渡している人がいると、生成コードから見えるため）。コンテナ版と同じく、
+    必要なものだけを渡す。
+    """
+    base = {
+        "PATH": os.path.dirname(sys.executable) + os.pathsep
+                + os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": HOST_WORKSPACE,
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "PYTHONIOENCODING": "utf-8",
+        "TMPDIR": "/tmp",
+    }
+    base.update(env or {})
+    return base
+
+
+def _run_direct(container_argv: list, timeout: int, env: dict) -> dict:
+    """
+    METSUKE_SANDBOX=none のときの実行。コンテナの代わりにこのマシンで動かす。
+
+    コンテナ内のパス（/tmp/agent_workspace）はホストでも同じ場所なので、
+    引数はそのまま使える。python3 だけは、ツール用ライブラリが入っている
+    Metsuke 自身の Python（venv）に置き換える。
+    """
+    argv = list(container_argv)
+    if argv and argv[0] == "python3":
+        argv[0] = sys.executable
+    # コンテナ内のパスで組まれた引数を、ホスト側の作業ディレクトリに読み替える
+    if HOST_WORKSPACE != WORKSPACE:
+        argv = [HOST_WORKSPACE + a[len(WORKSPACE):] if a.startswith(WORKSPACE + "/") else a
+                for a in argv]
+    os.makedirs(HOST_WORKSPACE, exist_ok=True)
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                                cwd=HOST_WORKSPACE, env=_direct_env(env))
+    except subprocess.TimeoutExpired:
+        return {"success": False, "stdout": "", "stderr": f"タイムアウト（{timeout}秒）"}
+    except FileNotFoundError as e:
+        return {"success": False, "stdout": "", "stderr": f"実行できませんでした: {e}"}
+    return {
+        "success": result.returncode == 0,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "returncode": result.returncode,
+    }
+
+
 def _run_in_container(container_argv: list, timeout: int, network: bool,
                       writable_workspace: bool, env: dict, extra_mounts: list) -> dict:
     """
     コンテナ内で任意のコマンドを実行する共通処理。
     Pythonコード実行もシェル実行もここを通る。
+    METSUKE_SANDBOX=none のときはコンテナを使わずに直接実行する。
     """
+    if sandbox_mode() == MODE_NONE:
+        return _run_direct(container_argv, timeout=timeout, env=env)
+
     # 初回、および requirements-tools.txt 変更後は、ここで自動ビルドが走る
     ensured = ensure_sandbox_image()
     if not ensured["ok"]:
@@ -407,12 +522,12 @@ def execute_in_sandbox(code: str, timeout: int = 60, network: bool = False,
          設定DBをマウントする代わりに、必要なキーだけをここで渡す。
     extra_mounts: [(ホストパス, コンテナ内パス, "ro"|"rw"), ...]
     """
-    os.makedirs(WORKSPACE, exist_ok=True)
+    os.makedirs(HOST_WORKSPACE, exist_ok=True)
 
     # 生成コードを一時ファイルに書き出す（ワークスペース経由でコンテナに渡す）
     with tempfile.NamedTemporaryFile(
         mode='w', suffix='.py', delete=False,
-        encoding='utf-8', dir=WORKSPACE
+        encoding='utf-8', dir=HOST_WORKSPACE
     ) as f:
         f.write(code)
         temp_filename = os.path.basename(f.name)

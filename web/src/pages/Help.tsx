@@ -5,7 +5,7 @@
 // から直接この中の該当ページへ飛べるようにしてある。
 
 import { NavLink, useParams } from 'react-router-dom'
-import Markdown from 'react-markdown'
+import { Markdown } from '../components/Markdown'
 
 import { useMeta } from '../api/hooks'
 import { HELP_TOPICS, findTopic } from '../help/topics'
@@ -18,6 +18,7 @@ const SANDBOX_STATE_LABEL: Record<string, string> = {
   missing: 'イメージがまだありません。下の手順で作成してください。',
   user_managed: 'ユーザー管理のイメージが指定されています。自動ビルドの対象外です。',
   unavailable: 'podman が見つからないか、状態を取得できませんでした。',
+  direct: 'METSUKE_SANDBOX=none で起動しています。コンテナを使わずに直接実行するため、通信の遮断やファイルの隔離はありません。VM など使い捨ての環境でだけ使ってください。',
 }
 
 export function HelpPage() {
@@ -80,7 +81,7 @@ export function HelpPage() {
           {topic.slug === 'search' && meta.data && (
             <div className="notice" style={{ marginBottom: 20 }}>
               <Kicker>いまの設定</Kicker>
-              <div style={{ marginTop: 4 }}>{meta.data.search_provider}</div>
+              <div style={{ marginTop: 4 }}>{meta.data.search_provider === 'off' ? '使わない（Web検索・ページ取得を止めている）' : meta.data.search_provider}</div>
             </div>
           )}
 

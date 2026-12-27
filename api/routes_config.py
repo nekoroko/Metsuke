@@ -36,7 +36,7 @@ def meta():
         sandbox_state = image_status().get("state", "unavailable")
     except Exception:
         pass                     # podman が無い環境でも画面は出す
-    podman_ok = sandbox_state in ("ready", "user_managed")
+    podman_ok = sandbox_state in ("ready", "user_managed", "direct")
     return {
         "provider_label": f"{info.get('profile_name', '')} / {info.get('model', '')}",
         "default_profile": public_profile(llm_profiles.resolve_profile() or {}),
@@ -48,6 +48,7 @@ def meta():
         "default_graph_kind": graphs.default_kind(),
         "search_provider": settings.get("search_provider", "duckduckgo"),
         "podman_ok": podman_ok,
+        "sandbox_mode": "direct" if sandbox_state == "direct" else "podman",
         "sandbox_state": sandbox_state,
     }
 

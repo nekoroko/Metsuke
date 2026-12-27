@@ -317,7 +317,7 @@ function ProfileDialog({
                 <label htmlFor="p-base">Base URL</label>
                 <input
                   id="p-base" className="input mono" value={form.base_url}
-                  placeholder={form.provider === 'local' ? 'http://10.0.2.2:1234/v1' : 'https://api.openai.com/v1'}
+                  placeholder={form.provider === 'local' ? 'http://localhost:1234/v1' : 'https://api.openai.com/v1'}
                   onChange={(e) => setForm({ ...form, base_url: e.target.value })}
                 />
               </div>
@@ -466,7 +466,14 @@ const PROVIDERS = [
   { key: 'tavily', label: 'Tavily', fields: ['tavily_api_key'] },
   { key: 'google', label: 'Google CSE', fields: ['google_api_key', 'google_cse_id'] },
   { key: 'brave', label: 'Brave', fields: ['brave_api_key'] },
+  { key: 'searxng', label: 'SearXNG（自前の検索サーバー）', fields: ['searxng_url'] },
+  { key: 'off', label: '使わない（Web検索・ページ取得を止める）', fields: [] },
 ]
+
+// 秘密ではない設定（URL など）。入力欄を伏せず、今の値をそのまま見せる
+const PLAIN_FIELDS: Record<string, string> = {
+  searxng_url: 'http://localhost:8888',
+}
 
 function SearchSection() {
   const settings = useSettings()
@@ -479,11 +486,24 @@ function SearchSection() {
     if (settings.data) setProvider(settings.data.search_provider ?? 'duckduckgo')
   }, [settings.data])
 
+  const [error, setError] = useState('')
+
   const current = PROVIDERS.find((p) => p.key === provider)
+  const active = PROVIDERS.find((p) => p.key === (settings.data?.search_provider ?? 'duckduckgo'))
+  // 選んだだけでは効かない。「使わない」を選んで保存し忘れると、止めたつもりで検索が動く
+  const dirty = !!settings.data
+    && (provider !== active?.key || Object.values(values).some((v) => v !== ''))
 
   async function save() {
-    await api.settings.put({ search_provider: provider, ...values })
+    setError('')
+    try {
+      await api.settings.put({ search_provider: provider, ...values })
+    } catch (e) {
+      setError(`保存できませんでした: ${e instanceof Error ? e.message : String(e)}`)
+      return
+    }
     invalidate(keys.settings)
+    invalidate(keys.meta)          // サイドバーの検索プロバイダ表示も変わる
     setValues({})
     setSaved(true)
     window.setTimeout(() => setSaved(false), 2000)
@@ -497,12 +517,20 @@ function SearchSection() {
           <h2 className="page-title">検索</h2>
         </div>
         <div className="page-header-actions">
-          {saved && <Tag kind="neutral">保存しました</Tag>}
+          {dirty ? <Tag kind="accent">未保存</Tag> : saved && <Tag kind="neutral">保存しました</Tag>}
           <button className="btn btn-primary" onClick={() => void save()}>💾 保存</button>
         </div>
       </header>
       <div className="page-body">
         <div className="form-grid">
+          {error && <div className="notice">{error}</div>}
+          {dirty && (
+            <div className="notice">
+              <strong>まだ保存していません。</strong>
+              {provider !== active?.key && <>いま動いている設定は「{active?.label}」です。</>}
+              右上の「保存」を押すと切り替わります。
+            </div>
+          )}
           <div className="field">
             <label htmlFor="sp">検索プロバイダ</label>
             <select id="sp" className="input" value={provider} onChange={(e) => setProvider(e.target.value)}>
@@ -516,12 +544,28 @@ function SearchSection() {
               Google CSE は 2026年時点で新規受付を終了しています。既存のキーがある場合のみ使えます。
             </div>
           )}
+          {provider === 'searxng' && (
+            <div className="notice">
+              SearXNG の settings.yml で search.formats に json を追加しておいてください（既定は html のみで、そのままだと 403 になります）。
+            </div>
+          )}
+          {provider === 'off' && (
+            <div className="notice">
+              エージェントは Web 検索・キーワード候補の取得・ページの取得をしなくなります。
+              「リサーチ（ステートマシン）」を選んだタスクも、「ReActループ（汎用）」で動きます。
+              保存済みツールの通信と、クラウドの LLM とのやり取りは止まりません。
+            </div>
+          )}
           {(current?.fields ?? []).map((f) => (
             <div className="field" key={f}>
               <label htmlFor={f}>{f}</label>
               <input
-                id={f} className="input" type="password"
-                placeholder={settings.data?.[f] ? '登録済み（変更する場合のみ入力）' : ''}
+                id={f} className="input" type={f in PLAIN_FIELDS ? 'text' : 'password'}
+                placeholder={
+                  f in PLAIN_FIELDS
+                    ? (settings.data?.[f] || PLAIN_FIELDS[f])
+                    : (settings.data?.[f] ? '登録済み（変更する場合のみ入力）' : '')
+                }
                 value={values[f] ?? ''}
                 onChange={(e) => setValues({ ...values, [f]: e.target.value })}
               />

@@ -2080,3 +2080,455 @@ class TestUrlNoiseInAnswer(unittest.TestCase):
             "出典: https://ex.example/a?p=50%25 のみ。",
             [{"raw": "50%", "label": "利益率", "value_type": "actual"}])
         self.assertEqual([g["raw"] for g in gone], ["50%"])
+
+
+class TestNikkeiReport20261227(unittest.TestCase):
+    """
+    2026-12-27 の日経平均レポート（DuckDuckGo検索）で出た誤検知2件。
+
+    1. 「米国10年債利回り5.04％」を、出典の「日本10年債利回り2.720％」へ
+       置き換えるよう指摘した。ラベルが数字で切れて「年債利回り」になり、
+       米国と日本の区別が落ちていた。
+    2. 「『161円台』等の丸めた表現は行わず」の 161円 を出典に無いと判定し、
+       注記の挿入で本文が「161円（出典未確認）台」と割れた。出典の
+       「161.75〜89円」は単位が後ろにしか付かず、161.75 を拾えていなかった。
+
+    出典の文面は言い換えてある（数値と並びだけを実測どおりにした）。
+    """
+
+    SOURCES = [
+        "為替と株価のまとめ。25日の日経平均の終値は60,245.04円。"
+        "ドル円は25日17時時点で161.75〜89円で推移。",
+        "週間展望。日本10年債利回りは2.720％。米国10年債：5.04％（12/24、米財務省）。"
+        "原油はWTI 83.18ドル、Brent 90.11ドル。",
+    ]
+
+    ANSWER = (
+        "* 日本10年国債利回り：2.720％ [実績]\n"
+        "* 米国10年債利回り5.04％ [実績]\n"
+        "* ドル円：161.75〜89円 [実績]\n"
+        "* 金融株：日本10年債利回り2.720％ [実績]、米国10年債利回り5.04％ [実績]が支援材料。\n"
+        "* ドル円は「161.75〜89円」[実績]であり、「161円台」等の丸めた表現や換算は行わず、"
+        "この範囲をそのまま採用した。\n"
+    )
+
+    def setUp(self):
+        _stub_llm_modules()
+        from reviewers import numeric_checker
+        self.checker = numeric_checker
+        self.history = [{"role": "result", "content": t} for t in self.SOURCES]
+        self.findings = []
+        for t in self.SOURCES:
+            self.findings.extend(numeric.collect_from_text(t, source="web_search(x)"))
+
+    def _issues(self, answer):
+        return self.checker(output=answer, history=self.history,
+                            findings=self.findings)["issues"]
+
+    def test_範囲表記の前の値も単位付きで拾う(self):
+        raws = [n["raw"] for n in numeric.extract_numbers("ドル円は161.75〜89円。")]
+        self.assertIn("161.75円", raws)
+        vals = [n["value"] for n in numeric.extract_numbers("3〜5兆円")]
+        self.assertIn(3e12, vals)
+
+    def test_国の違う同名ラベルを突き合わせない(self):
+        issues = " ".join(self._issues(self.ANSWER))
+        self.assertNotIn("2.720％ です", issues)
+        self.assertNotIn("年債利回り」の値が出典と違います", issues)
+
+    def test_台の付いた丸めは出典の値で裏付けられる(self):
+        issues = " ".join(self._issues(self.ANSWER))
+        self.assertNotIn("「161円」", issues)
+
+    def test_修正後の回答に指摘が残らない(self):
+        self.assertEqual(self._issues(self.ANSWER), [])
+
+    def test_本文を割らない(self):
+        fixed, _ = numeric.mechanical_fixes(self.ANSWER, self.findings, self.history)
+        self.assertNotIn("161円" + numeric.UNVERIFIED_MARK, fixed)
+        self.assertIn("「161円台」", fixed)
+
+    # ---- 本物の誤りは今までどおり捕まえる ----
+
+    def test_同じ国のラベルで値が違えば指摘する(self):
+        # 日本国債の利回りとして米国債の値を書いた
+        issues = " ".join(self._issues("日本10年債利回り5.04％ [実績]"))
+        self.assertIn("値が出典と違います", issues)
+        self.assertIn("2.720％", issues)
+
+    def test_出典に無い利回りは指摘する(self):
+        issues = " ".join(self._issues("米国10年債利回り：4.10％ [実績]"))
+        self.assertIn("4.10％", issues)
+
+    def test_裏付けの無い台は指摘し_注記は台の後ろに付ける(self):
+        answer = "ドル円は170円台 [実績] で推移した。"
+        self.assertIn("「170円」", " ".join(self._issues(answer)))
+        fixed, _ = numeric.mechanical_fixes(answer, self.findings, self.history)
+        self.assertIn("170円台" + numeric.UNVERIFIED_MARK, fixed)
+
+    def test_台の幅は末尾のゼロで決まる(self):
+        self.assertEqual(numeric.band_width(161), 1)
+        self.assertEqual(numeric.band_width(60000), 10000)
+        self.assertEqual(numeric.band_width(161.5), 0)
+
+
+class TestLastYearsClose20261227(unittest.TestCase):
+    """
+    2026-12-27 19:32（ReAct版）: 1年前の終値を今年の終値として報告した。
+
+    出典のスニペットに年が無く、書く側が「2026年12月26日」と補った。
+    実際は2025年12月26日の終値で、2026年12月26日は土曜（休場）。
+    数字は出典に実在するので、値の照合はすり抜けていた。
+    出典の文面は言い換えてある（数値と日付の並びだけを実測どおりにした）。
+    """
+
+    TODAY = __import__("datetime").date(2026, 12, 27)
+
+    # 年の無いスニペット（実測の形）
+    SRC_NO_YEAR = (
+        "タイトル: 日経平均は続伸、半導体株が上昇を主導\n"
+        "URL: https://example.com/news/4409138\n"
+        "概要: 26日の日経平均は続伸し、前日比342.60円高（0.68%高）の50750.39円で引けた。"
+    )
+    # 年の書かれたスニペット
+    SRC_LAST_YEAR = (
+        "タイトル: 日経平均は続伸\n"
+        "URL: https://example.com/news/4409138\n"
+        "概要: 2025年12月26日 15:30 日経平均は続伸し、前日比342.60円高の50750.39円で引けた。"
+    )
+    SRC_THIS_YEAR = (
+        "タイトル: 来週の株式相場\n"
+        "URL: https://example.com/2026/12/25/market\n"
+        "概要: 2026年12月25日の日経平均は前日比370.35円安の6万245.04円、60,245.04円で終えた。"
+    )
+
+    WRONG = (
+        "## 日経平均株価の終値（直近実績）\n"
+        "- 50,750.39円（前日比+342.60円、+0.68%）[実績]\n"
+        "  - 時点: 2026年12月26日 東京株式市場 終値\n"
+    )
+    RIGHT = (
+        "- 2026年12月25日（金）終値：60,245.04円 [実績]（前日比370.35円安）\n"
+    )
+
+    def setUp(self):
+        _stub_llm_modules()
+        from reviewers import numeric_checker
+        self.checker = numeric_checker
+
+    def _issues(self, answer, *sources):
+        history = [{"role": "result", "content": "\n---\n".join(sources)}]
+        findings = []
+        for t in sources:
+            findings.extend(numeric.collect_from_text(t, source="web_search(x)"))
+        return self.checker(output=answer, history=history, findings=findings,
+                            today=self.TODAY)["issues"]
+
+    def test_修正前の問題_値の照合だけでは通っていた(self):
+        # 値・ラベルの指摘は出ない。出るのは日付の指摘だけ
+        issues = self._issues(self.WRONG, self.SRC_NO_YEAR)
+        self.assertTrue(issues)
+        self.assertTrue(all(("土曜日" in i) or ("年が書かれていません" in i)
+                            for i in issues), issues)
+
+    def test_休場日の終値を指摘する(self):
+        issues = " ".join(self._issues(self.WRONG, self.SRC_NO_YEAR))
+        self.assertIn("2026年12月26日は土曜日", issues)
+
+    def test_出典に年が無ければ指摘する(self):
+        issues = " ".join(self._issues(self.WRONG, self.SRC_NO_YEAR))
+        self.assertIn("「50,750.39円」を2026年の値として書いていますが", issues)
+        self.assertIn("年が書かれていません", issues)
+
+    def test_出典の年が違えば指摘する(self):
+        issues = " ".join(self._issues(self.WRONG, self.SRC_LAST_YEAR))
+        self.assertIn("書かれている年は 2025年 です", issues)
+
+    # ---- 誤検知を増やさない ----
+
+    def test_正しい終値には何も言わない(self):
+        self.assertEqual(self._issues(self.RIGHT, self.SRC_THIS_YEAR), [])
+
+    def test_年を未確認と断っていれば年の指摘はしない(self):
+        answer = ("- 50,750.39円 [実績]\n"
+                  "  - 時点: 2026年12月25日 終値（年は未確認）\n")
+        self.assertEqual(self._issues(answer, self.SRC_NO_YEAR), [])
+
+    def test_予想の数字は年を突き合わせない(self):
+        answer = "- 2026年12月28日の終値は50,750.39円 [予想] 前後か\n"
+        self.assertEqual(self._issues(answer, self.SRC_NO_YEAR), [])
+
+    def test_終値と無関係な日付は休日でも指摘しない(self):
+        answer = "- 12月26日・27日は休場。次の取引日は12月28日（月）。\n"
+        self.assertEqual(numeric.closing_date_issues(answer, today=self.TODAY), [])
+
+    def test_年の無い日付は直近の過去として解く(self):
+        # 2026-12-27 に「1月2日の終値」と言えば2026年1月2日（年始の休場日）
+        out = numeric.closing_date_issues("1月2日の終値は5万円", today=self.TODAY)
+        self.assertEqual(out[0]["date"].year, 2026)
+        # 「12月30日の終値」は未来なので前年の2025年12月30日（火、営業日）
+        self.assertEqual(numeric.closing_date_issues("12月30日の終値", today=self.TODAY), [])
+
+    def test_平日の終値は指摘しない(self):
+        self.assertEqual(numeric.closing_date_issues(
+            "2026年12月25日（金）終値：60,245.04円", today=self.TODAY), [])
+
+    def test_年として数えるのは時点の形だけ(self):
+        self.assertEqual(numeric.years_in("2025年の高値を更新"), set())
+        self.assertEqual(numeric.years_in("2025年12月26日 15:30"), {2025})
+        self.assertEqual(numeric.years_in("https://example.com/2026/12/25/a"), {2026})
+
+
+class TestBirthsReport20261227(unittest.TestCase):
+    """
+    2026-12-27 20:33 の出生数レポートで出た誤検知と見逃し。
+
+    1. 回答の「▲2.2％」（厚労省の表記）を、出典の「減少率は2・2％」と照合できず
+       「出典に無い」とした。符号だけで比べると -2.2 と +2.2 になる
+    2. 新聞の小数「2・2％」を「2％」、「0・01ポイント」は何も拾えなかった
+    3. 出典を示さずに書いた「686,061人」に指摘が無かった。「人」を単位として
+       扱っておらず、照合の対象になっていなかった
+    出典の文面は言い換えてある（数値と表記だけを実測どおりにした）。
+    """
+
+    SRC = ("2025年に生まれた日本人の子どもは67万1236人で、合計特殊出生率は1.14と"
+           "前年より0・01ポイント低下した。出生数は前年から1万4937人減少し、"
+           "減少率は2・2％だった。")
+
+    def setUp(self):
+        _stub_llm_modules()
+        from reviewers import numeric_checker
+        self.checker = numeric_checker
+        self.history = [{"role": "result", "content": self.SRC}]
+        self.findings = numeric.collect_from_text(self.SRC, source="web_search(x)")
+
+    def _issues(self, answer):
+        return self.checker(output=answer, history=self.history,
+                            findings=self.findings)["issues"]
+
+    def test_中黒の小数を読む(self):
+        vals = {(n["value"], n["unit"]) for n in numeric.extract_numbers(self.SRC)}
+        self.assertIn((2.2, "%"), vals)
+        self.assertIn((0.01, "ポイント"), vals)
+        self.assertNotIn((2.0, "%"), vals)
+
+    def test_三角の減少と_減少率の正の数は同じ値(self):
+        answer = ("- 出生数の増減：▲14,937人 [実績]\n"
+                  "- 出生数の増減率：▲2.2％ [実績]\n"
+                  "- 合計特殊出生率の増減：▲0.01ポイント [実績]\n")
+        self.assertEqual(self._issues(answer), [])
+
+    def test_増加と減少の取り違えは指摘する(self):
+        issues = " ".join(self._issues("- 出生数の増減率：2.2％増 [実績]\n"))
+        self.assertIn("2.2％", issues)
+        issues = " ".join(self._issues("- 出生数は前年から14,937人増加 [実績]\n"))
+        self.assertIn("14,937人", issues)
+
+    def test_向きの分からない数字は今までどおり符号で比べる(self):
+        # 「-1.14」は出典の 1.14（向き不明）と一致させない
+        a = {"value": -2.2, "unit": "%", "direction": -1}
+        self.assertFalse(numeric.matches_any(a, [{"value": 2.2, "unit": "%", "direction": 0}]))
+        self.assertTrue(numeric.matches_any(a, [{"value": 2.2, "unit": "%", "direction": -1}]))
+
+    def test_出典に無い人数は指摘する(self):
+        issues = " ".join(self._issues("- 2024年の出生数：686,061人 [実績]\n"))
+        self.assertIn("686,061人", issues)
+
+    def test_出典にある人数は通す(self):
+        self.assertEqual(self._issues("- 2025年の出生数：671,236人 [実績]\n"), [])
+
+    def test_小さな人数は拾わない(self):
+        self.assertEqual(numeric.extract_numbers("1人あたり3人の専門家"), [])
+
+    def test_高値安値は向きの語にしない(self):
+        n = numeric.extract_numbers("61,653.91円高値")[0]
+        self.assertEqual(n["direction"], 0)
+
+
+class TestFetchPdf(unittest.TestCase):
+    """PDF をバイト列のまま文字にしていた（%PDF-1.5 が数値の候補に出た）"""
+
+    @staticmethod
+    def _pdf(text: str) -> bytes:
+        objs = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] "
+            b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            None,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ]
+        stream = f"BT /F1 12 Tf 10 50 Td ({text}) Tj ET".encode()
+        objs[3] = b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream"
+        out = bytearray(b"%PDF-1.4\n")
+        offsets = []
+        for i, o in enumerate(objs, 1):
+            offsets.append(len(out))
+            out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+        xref = len(out)
+        out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+        for off in offsets:
+            out += b"%010d 00000 n \n" % off
+        out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+        return bytes(out)
+
+    def _fetch(self, body: bytes, ctype: str):
+        import tools
+        import urllib.request
+
+        class Resp:
+            headers = {"Content-Type": ctype}
+            def read(self, n=-1): return body
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        orig = urllib.request.urlopen
+        urllib.request.urlopen = lambda *a, **k: Resp()
+        try:
+            return tools.fetch_url("https://example.com/a.pdf")
+        finally:
+            urllib.request.urlopen = orig
+
+    def test_PDFの本文を読む(self):
+        text = self._fetch(self._pdf("Births 671,270 down 2.2%"), "application/pdf")
+        self.assertIn("671,270", text)
+        self.assertNotIn("%PDF", text)
+
+    def test_バイナリは数値の候補に入れない(self):
+        text = self._fetch(bytes(range(256)) * 20, "application/octet-stream")
+        self.assertIn("読めませんでした", text)
+        self.assertEqual(numeric.extract_numbers(text), [])
+
+
+class TestBirthsRerun20261227(unittest.TestCase):
+    """
+    2026-12-27 20:56 の出生数（再実行）。数字は正しいのに（出典未確認）が2つ付いた。
+
+    1. 検索結果の抜粋が「67 万1236 人」「68 万6173 人」と空白入りで、
+       「1236 人」「6173 人」と読んでいた。前年の 686,173人 が出典に無いことになった
+    2. 「-14,903 ÷ 686,173 ≈ -2.17%」と式を示した計算値（合っている）に印が付いた
+    出典の文面は言い換えてある（数値と空白の入り方だけを実測どおりにした）。
+    """
+
+    SRC = ("タイトル: 令和７年 人口動態統計（概数）\n"
+           "URL: https://example.com/a\n"
+           "概要: 令和７(2025)年の出生数は67 万1236 人で、前年の68 万6173 人より"
+           "1万4937 人減少した。確定数では671,270人、対前年 14,903人減。")
+
+    ANSWER = (
+        "- 2024年（令和6年）出生数：686,173人 [実績]\n"
+        "- 2025年（令和7年）出生数：671,270人 [実績]\n"
+        "- 増減数：-14,903人 [実績]\n"
+        "- 増減率：-14,903 ÷ 686,173 ≈ **-2.17%** [計算値]\n"
+    )
+
+    def setUp(self):
+        _stub_llm_modules()
+        from reviewers import numeric_checker
+        self.checker = numeric_checker
+        self.history = [{"role": "result", "content": self.SRC}]
+        self.findings = numeric.collect_from_text(self.SRC, source="web_search(x)")
+
+    def _issues(self, answer):
+        return self.checker(output=answer, history=self.history,
+                            findings=self.findings)["issues"]
+
+    def test_空白入りの数字を読む(self):
+        vals = [n["value"] for n in numeric.extract_numbers(self.SRC)]
+        self.assertIn(671236, vals)
+        self.assertIn(686173, vals)
+        self.assertNotIn(1236, vals)
+
+    def test_正しい回答に指摘が出ない(self):
+        self.assertEqual(self._issues(self.ANSWER), [])
+
+    def test_計算値に印を付けない(self):
+        fixed, _ = numeric.mechanical_fixes(self.ANSWER, self.findings, self.history)
+        self.assertNotIn(numeric.UNVERIFIED_MARK, fixed)
+
+    def test_計算が違えば指摘する(self):
+        issues = " ".join(self._issues("- 増減率：-14,903 ÷ 686,173 ≈ -2.50% [計算値]\n"))
+        self.assertIn("計算が合いません", issues)
+        self.assertIn("-2.17", issues)
+
+    def test_元の数字が出典に無い計算は通さない(self):
+        issues = " ".join(self._issues("- 増減率：-15,500 ÷ 686,173 ≈ -2.26% [計算値]\n"))
+        self.assertIn("-2.26%", issues)
+
+    def test_式の無い数字は今までどおり(self):
+        issues = " ".join(self._issues("- 増減率：-2.17% [実績]\n"))
+        self.assertIn("-2.17%", issues)
+
+
+class TestFetchDecoding(unittest.TestCase):
+
+    def test_ShiftJISのページを読む(self):
+        import tools
+        body = '<html><head><meta charset="Shift_JIS"></head><body>出生数は67万1236人</body></html>'
+        self.assertIn("出生数", tools.decode_body(body.encode("cp932"), "text/html"))
+
+    def test_ヘッダーの文字コードを使う(self):
+        import tools
+        body = "出生数は67万1236人".encode("euc-jp")
+        self.assertIn("出生数", tools.decode_body(body, "text/html; charset=EUC-JP"))
+
+    def test_文字コードの指定が無ければUTF8から試す(self):
+        import tools
+        self.assertIn("出生数", tools.decode_body("出生数".encode("utf-8"), ""))
+        self.assertIn("出生数", tools.decode_body("出生数".encode("cp932"), ""))
+
+
+class TestConsultedUrls(unittest.TestCase):
+    """検索で見たURLを「確認できなかった」と書いた（出生数）。見たURLは機械で残す"""
+
+    def setUp(self):
+        _stub_llm_modules()
+        import executor
+        self.executor = executor
+        self.state = {
+            "history": [
+                {"role": "result", "content": "タイトル: a\nURL: https://example.com/a\n概要: x\n---\n"
+                                               "タイトル: b\nURL: https://example.com/b.pdf\n概要: y"},
+                {"role": "result", "origin": "internal", "content": "URL: https://example.com/internal"},
+            ],
+            "sources": [{"url": "https://example.com/b.pdf", "excerpt": "..."}],
+        }
+
+    def test_見たURLを末尾に並べる(self):
+        out = self.executor._append_consulted_urls("本文", self.state)
+        self.assertIn("参照したページ（自動）", out)
+        self.assertIn("https://example.com/b.pdf（本文を取得）", out)
+        self.assertIn("https://example.com/a（検索結果）", out)
+        # 本文を取得したものが先
+        self.assertLess(out.index("b.pdf"), out.index("example.com/a（"))
+
+    def test_内部の指摘文のURLは出典にしない(self):
+        out = self.executor._append_consulted_urls("本文", self.state)
+        self.assertNotIn("internal", out)
+
+    def test_回答に書いてあるURLは重ねない(self):
+        out = self.executor._append_consulted_urls(
+            "出典: https://example.com/a と https://example.com/b.pdf", self.state)
+        self.assertNotIn("参照したページ", out)
+
+
+class TestRelativeSearchUrls(unittest.TestCase):
+    """検索結果に転送用の相対パス（/go/v1/…）が入り、出典一覧に開けないURLが並んだ"""
+
+    def setUp(self):
+        _stub_llm_modules()
+
+    def test_開けないURLは出典一覧に載せない(self):
+        import executor
+        state = {"history": [{"role": "result", "content":
+                              "タイトル: a\nURL: /go/v1/AUsAi5qSDRK\n概要: x\n---\n"
+                              "タイトル: b\nURL: https://example.com/b\n概要: y"}],
+                 "sources": []}
+        out = executor._append_consulted_urls("本文", state)
+        self.assertNotIn("/go/v1/", out)
+        self.assertIn("https://example.com/b", out)
+
+    def test_検索結果に開けないURLの行を出さない(self):
+        import tools
+        self.assertEqual(tools._url_line("/go/v1/AUsAi5q"), "")
+        self.assertEqual(tools._url_line("https://example.com/a"), "URL: https://example.com/a\n")

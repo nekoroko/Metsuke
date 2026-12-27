@@ -27,12 +27,12 @@ from tools import web_search, fetch_url
 from numeric import (
     collect_from_text, merge_findings, format_findings, pending_event_warnings,
     format_confirmed, TRUNCATION_MARK,
-    ORIGIN_SOURCE, ORIGIN_INTERNAL, internal_texts,
+    ORIGIN_SOURCE, ORIGIN_INTERNAL, internal_texts, today_label,
 )
 from graph import (
-    _with_trace, correct_step, critic_step, SECTIONS_ALWAYS, SECTIONS_WRITE,
+    _with_trace, correct_step, critic_step, measured,
+    SECTIONS_ALWAYS, SECTIONS_WRITE,
 )
-from datetime import datetime
 
 
 # 1ラウンドで投げる検索数と本文取得数。LM Studio上のローカルモデル
@@ -358,7 +358,7 @@ def plan_step(state: AgentState) -> AgentState:
         return _with_trace(state, {**state}, "plan", "計画は作成済み", "search",
                            note="再入のためスキップ", skipped=True)
 
-    today = datetime.now().strftime("%Y年%m月%d日")
+    today = today_label()
     prompt = (
         f"今日は{today}です。\n"
         f"次のタスクに答えるために、調べるべきことを{MAX_ITEMS}件以内に分解してください。\n\n"
@@ -656,7 +656,7 @@ def compose_step(state: AgentState) -> AgentState:
                            "compose", "執筆回数の上限に到達", "END",
                            note=f"{composed}/{state.get('max_composes', 3)}", skipped=True)
 
-    today = datetime.now().strftime("%Y年%m月%d日")
+    today = today_label()
     warnings = pending_event_warnings(state.get("findings", []))
     warn_text = ("\n".join(f"- {w}" for w in warnings) + "\n") if warnings else ""
 
@@ -677,7 +677,7 @@ def compose_step(state: AgentState) -> AgentState:
         + "\n上の情報だけを使って、タスクへの回答を書いてください。\n"
         "上に無い数値・固有名詞・因果関係を書かないこと。\n"
         "数値一覧の [実績] / [予想] は、そのまま同じ表記で書き写すこと。\n"
-        + ("確定済みの値を落としたり書き換えたりする場合は、理由を1行で書くこと。\n"
+        + ("確定済みの値を落としたり書き換えたりする場合は、理由を1行で書くこと（前の回答には触れない）。\n"
            if confirmed_text else "")
         + "情報が足りない項目は、埋めずに「確認できず」と書くこと。\n"
         "回答は必ず 'DONE: ' から始めてください。\n"
@@ -879,7 +879,7 @@ ENTRY_POINT = "plan"
 
 workflow = StateGraph(AgentState)
 for _name, _fn in NODES.items():
-    workflow.add_node(_name, _fn)
+    workflow.add_node(_name, measured(_name, _fn))
 workflow.set_entry_point(ENTRY_POINT)
 for _name, (_router, _targets) in ROUTES.items():
     mapping = {t: t for t in _targets}

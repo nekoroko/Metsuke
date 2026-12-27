@@ -119,19 +119,31 @@ function Creator({ onCreated }: { onCreated: (id: string) => void }) {
     setLog([])
     setCode('')
     abort.current = new AbortController()
+    let settled = false                    // コードか「ツール化に向かない」が届いたか
     try {
       await streamPost('/tools/generate', { prompt }, (e) => {
         if (e.type === 'error') {
+          settled = true
           setLog((prev) => [...prev, `エラー: ${String(e.message)}`])
+          return
+        }
+        if (e.type === 'final') {
+          // 3回とも形式に合わずに終わった場合、黙って止まらないようにする
+          if (!settled) {
+            setLog((prev) => [...prev, '失敗: 決められた形式の回答が得られませんでした。'
+              + '依頼の書き方を変えるか、別のモデルで試してください。'])
+          }
           return
         }
         const turn = e.turn ? `#${e.turn} ` : ''
         if (e.code) {
+          settled = true
           setCode(String(e.code))
           setToolName(String(e.tool_name ?? ''))
           setDescription(String(e.description ?? ''))
           setLog((prev) => [...prev, `${turn}コードを生成しました`])
         } else if (e.not_suitable) {
+          settled = true
           setLog((prev) => [...prev, `${turn}ツール化に向きません: ${String(e.not_suitable)}`])
         } else if (e.raw) {
           setLog((prev) => [...prev, `${turn}${String(e.raw).slice(0, 200)}`])
@@ -197,6 +209,7 @@ function ToolEditor({
   const [result, setResult] = useState<{ status: string; stdout: string; stderr: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [fixing, setFixing] = useState(false)
+  const [fixNote, setFixNote] = useState('')
 
   useEffect(() => {
     setName(tool.name)
@@ -211,18 +224,37 @@ function ToolEditor({
       setResult(await api.preview({ code, network }))
     } finally {
       setBusy(false)
+      // 初回のプレビューでイメージが作られるので、サイドバーの状態を取り直す
+      invalidate(keys.meta)
     }
   }
 
   async function fix() {
     if (!result) return
     setFixing(true)
+    setFixNote('')
+    let fixed = false
     try {
       await streamPost('/tools/fix', {
         code, stdout: result.stdout, stderr: result.stderr, original_prompt: description,
       }, (e) => {
-        if (e.code) setCode(String(e.code))
+        if (e.type === 'error') {
+          setFixNote(`修正に失敗しました: ${String(e.message)}`)
+          return
+        }
+        // ai_creator.fix_code が返すキーは fixed_code（以前は code を見ていて反映されなかった）
+        if (e.fixed_code) {
+          fixed = true
+          setCode(String(e.fixed_code))
+          setResult(null)
+          setFixNote(`修正しました${e.fix_summary ? `: ${String(e.fix_summary)}` : ''}。もう一度プレビュー実行してください。`)
+        }
+        if (e.type === 'final' && !fixed) {
+          setFixNote((prev) => prev || '修正案が得られませんでした。')
+        }
       })
+    } catch (e) {
+      setFixNote(`修正に失敗しました: ${e instanceof Error ? e.message : String(e)}`)
     } finally {
       setFixing(false)
     }
@@ -290,6 +322,8 @@ function ToolEditor({
             </button>
           )}
         </div>
+
+        {fixNote && <div className="notice">{fixNote}</div>}
 
         {result && (
           <div className="obs">

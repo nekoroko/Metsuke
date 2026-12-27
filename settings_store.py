@@ -28,6 +28,32 @@ def read_settings() -> dict:
         return {}
 
 
+# 検索プロバイダに「使わない」を選んだときの値
+SEARCH_OFF = "off"
+
+
+def web_access_enabled() -> bool:
+    """
+    エージェントに Web 検索・ページ取得を使わせてよいか。
+
+    read_settings は失敗すると空を返すので、それで判定すると「DBが一時的に
+    読めないだけで検索が動く」ことになる。止める設定は、読めないときは止まる側に倒す。
+    """
+    if not os.path.exists(DB_PATH):
+        return True               # まだ何も設定していない
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = 'search_provider'"
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False
+    return not row or row[0] != SEARCH_OFF
+
+
 def read_llm_profiles() -> list[dict]:
     """LLMプロファイルを作成順に読む。失敗時は空リスト。
 

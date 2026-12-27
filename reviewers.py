@@ -2,7 +2,6 @@
 # 各レビュアーは {"verdict": "OK"|"NEEDS_REVISION", "issues": [...], "instruction": "..."} を返す
 import re
 from config import get_llm, extract_text_content, invoke_with_retry
-from datetime import datetime
 from numeric import (
     extract_numbers, find_conversion_pairs, conversion_plausible, matches_any,
     format_findings, forecast_marked_as_actual, untagged_ratio,
@@ -10,6 +9,8 @@ from numeric import (
     label_value_mismatches, candidates_for, tag_conflicts,
     appears_verbatim, labeled_values, primary_label, TRUNCATION_MARK,
     candidate_suggestion, ohlc_values, matches_bare, source_texts, mask_urls,
+    closing_date_issues, source_year_issues, today_label,
+    computations, computation_for, operand_supported,
 )
 
 
@@ -248,7 +249,7 @@ def fact_checker(task: str, output: str, history: list = None,
     「履歴にあったのに回答から欠落した数値」を検出できるようにする。
     """
     llm = get_llm(temperature=0.1)
-    today = datetime.now().strftime("%Y年%m月%d日")
+    today = today_label()
     # 時系列比較のため、他レビュアーより多めの文字数・件数で履歴を渡す
     history_summary = _build_history_summary(history or [], max_entries=10, max_chars=600)
     ledger = format_findings(findings or [])
@@ -379,7 +380,8 @@ def _forecast_in_context(history: list, findings: list) -> bool:
 
 
 def numeric_checker(output: str, history: list = None, sources: list = None,
-                    findings: list = None, previous_output: str = None) -> dict:
+                    findings: list = None, previous_output: str = None,
+                    today=None) -> dict:
     """
     回答中の数値を、実行履歴と出典から機械的に突き合わせる。LLMは使わない。
 
@@ -403,6 +405,12 @@ def numeric_checker(output: str, history: list = None, sources: list = None,
 
     チェックF: 符号の食い違い
         「+5.2%（-1,200円）」のように、変動率と変動額の符号が逆の記述を検出する。
+
+    チェックG: 日付と年
+        「終値」の日付が土日・年末年始なら指摘する。[実績] の数字に付けた年が、
+        その数字を含む出典に書かれていない（別の年が書かれている／年が無い）
+        なら指摘する。実測で、1年前の終値を今年の終値として報告した。
+        数字は出典に実在するので、値の照合だけではすり抜ける。
 
     チェックE: 情報量の後退
         前回の回答にあり台帳にも裏付けがあった数値が、今回消えていれば指摘する。
@@ -454,11 +462,28 @@ def numeric_checker(output: str, history: list = None, sources: list = None,
     # 時系列表から読み取れた価格。単位が無いので「存在するか」の判定にだけ使う
     bare = ohlc_values(src_texts)
     answer_labels = {lv["raw"]: primary_label(lv) for lv in labeled_values(ans)}
+    calcs = computations(ans)
+    for c in calcs:
+        if not c["ok"]:
+            shown = f"{c['expected']:.2f}{'%' if c['pct'] else ''}"
+            issues.append(
+                f"計算が合いません: 「{c['raw']}」。{c['a']} {c['op']} {c['b']} は"
+                f" 約{shown} です。計算し直してください。"
+            )
     for n in extract_numbers(ans):
+        # 式を示した計算値。元の数字が両方とも出典にあり、計算が合っていれば通す。
+        # 計算が合わないものは上で指摘済み
+        calc = computation_for(n, calcs)
+        if calc and (not calc["ok"] or (
+                operand_supported(calc["a"], candidates, src_texts)
+                and operand_supported(calc["b"], candidates, src_texts))):
+            continue
         # 抽出は完璧ではない。原文にその表記がそのまま出ているなら、
         # 「出典に無い」と断じない（実測で、原文にある売上高が却下された）
+        # 向き（増・減）の分かる数字は、文字面の一致で通さない。
+        # 「2.2％増」が出典の「2.2％減」の文字面と一致して素通りするため
         if (not matches_any(n, candidates)
-                and not appears_verbatim(n["raw"], src_texts)
+                and not (not n.get("direction") and appears_verbatim(n["raw"], src_texts))
                 and not matches_bare(n, bare)):
             label = answer_labels.get(n["raw"], "")
             kind, hints = candidate_suggestion(n, findings or [], label=label)
@@ -530,6 +555,28 @@ def numeric_checker(output: str, history: list = None, sources: list = None,
             f"「符号不整合のため要確認」と明記してください。"
         )
 
+    for c in closing_date_issues(ans, today=today):
+        d = c["date"]
+        issues.append(
+            f"「{c['raw']}」の終値と書いていますが、{d.year}年{d.month}月{d.day}日は"
+            f"{c['reason']}で、株式市場は開いていません（該当箇所: …{c['context']}…）。"
+            f"年や日付を取り違えていないか、出典の日付を確かめてください。"
+        )
+
+    for y in source_year_issues(ans, src_texts):
+        if y["kind"] == "mismatch":
+            issues.append(
+                f"「{y['raw']}」を{y['year']}年の値として書いていますが、この数字がある出典に"
+                f"書かれている年は {'、'.join(f'{v}年' for v in y['source_years'])} です"
+                f"（出典: …{y['context'][:60]}…）。別の年の値を取り違えていないか確かめてください。"
+            )
+        else:
+            issues.append(
+                f"「{y['raw']}」を{y['year']}年の値として書いていますが、この数字がある出典には"
+                f"年が書かれていません（出典: …{y['context'][:60]}…）。"
+                f"年を補ったのなら、年の分かる出典で確かめるか、年が未確認であることを明記してください。"
+            )
+
     for d in dropped_supported_numbers(mask_urls(previous_output or ""), ans,
                                        findings or []):
         issues.append(
@@ -563,8 +610,21 @@ REVIEWER_REGISTRY = {
 }
 
 # LLMの選定に委ねず、常に実行するレビュアー。
-# numeric_checker はLLM呼び出しを伴わないため、常時走らせてもコストが無い。
-ALWAYS_ON_REVIEWERS = ["numeric_checker"]
+#
+# 以前はここに numeric_checker が入っていた。だが correct_step が
+# critic_step の直前で同じ関数を同じ入力に対して既に呼んでおり、
+# 実測で2回・入力完全一致だった。無駄な再実行にとどまらず、
+# 訂正予算（max_corrections）を使い切ったあとに critic 枠で同じ機械指摘が
+# もう一度差し戻しを起こす（＝上限の迂回）、同じ指摘が最終回答の注記に
+# 二重に出る、という実害が出ていた。
+#
+# 数値照合は correct_step の一箇所で行い、結果を state["numeric_result"]
+# に載せて critic へ渡す。critic は再実行しない。
+#
+# リストと _with_always_on の仕組み自体は残す。「LLMの選定に委ねず必ず
+# 走らせたいレビュアー」という枠は今後も要りうるし、run_reviewers 側の
+# 「常時レビュアーの失敗は黙って通さない」分岐もこの枠に紐づいている。
+ALWAYS_ON_REVIEWERS: list[str] = []
 
 
 def _with_always_on(names: list[str]) -> list[str]:

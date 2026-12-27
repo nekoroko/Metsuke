@@ -4,15 +4,21 @@ from langgraph.graph import StateGraph, END
 from config import get_llm, extract_reasoning_tokens, invoke_with_continuation, extract_text_content
 from state import AgentState
 from tools import get_tool_fn, get_tool_names, build_workspace_context, is_tool_verifiable
+from settings_store import web_access_enabled
 from sandbox import execute_in_sandbox, PROFILE_AGENT_CODE
 from reviewers import (
     dispatch_reviewers, run_reviewers, aggregate_results, numeric_checker,
+)
+import metrics
+from parsing import (
+    parse_done, extract_done, extract_previous_done, find_done_entry,
+    replace_done_body, strip_retractions,
 )
 from numeric import (
     collect_from_text, merge_findings, format_findings, pending_event_warnings,
     claims_absence, unused_numbers, extract_numbers, mechanical_fixes, TRUNCATION_MARK,
     confirmed_from, merge_confirmed, missing_confirmed, format_confirmed,
-    append_missing_confirmed,
+    append_missing_confirmed, today_label,
     ORIGIN_SOURCE, ORIGIN_COMPUTED, ORIGIN_INTERNAL,
 )
 from datetime import datetime
@@ -50,6 +56,22 @@ _WRITE_5 = '## 同じ内容を繰り返し生成しない\n1回の応答につ�
 
 _SEARCH_6 = '## 株価を調べるときの手順\n「直近1週間」等の値動きを問われた場合、単発の株価1点で済ませないこと。\n日次の時系列（クエリ例:「（対象名） 株価 推移」「（対象名） 株価 時系列」）を\n取得し、急騰・急落・高値安値の更新があれば必ず回答に反映すること。\n「いつ時点か」「どの市場・通貨か」が分からない株価は採用しないこと。\n'
 
+# 差し戻し文の末尾に付ける
+REWRITE_RULE = (
+    "\n最終回答だけを読む人に向けて、直した後の内容だけを書いてください。"
+    "読む人は前の版を見ていません。「先の回答を撤回します」「訂正しました」のような"
+    "書き直しのいきさつや、取り下げた数字は本文に書かないでください。"
+)
+
+# 設定で Web を止めているときだけ入れる
+SECTION_NO_WEB = (
+    '## Web検索は使えません\n'
+    'この環境では、設定によりWeb検索とページ取得を止めています。\n'
+    '作業ディレクトリのファイル、コードの実行、保存済みツールだけで進めてください。\n'
+    '「再検索」を求める指示や指摘があっても検索はできません。\n'
+    '手元に無い情報は推測で埋めず、「確認できない」と書いてください。\n'
+)
+
 SECTIONS_ALWAYS = [_ALWAYS_0, _ALWAYS_1, _ALWAYS_2]
 SECTIONS_SEARCH = [_SEARCH_0, _SEARCH_1, _SEARCH_2, _SEARCH_3, _SEARCH_4, _SEARCH_5,
                    _SEARCH_6]
@@ -83,7 +105,26 @@ def _with_trace(prev_state: dict, out: dict, node: str, summary: str,
         "correction_count": out.get("correction_count", prev_state.get("correction_count", 0)),
         "tool_verify_count": out.get("tool_verify_count", prev_state.get("tool_verify_count", 0)),
     }
+    # 所要時間とトークンを混ぜる。計測していない経路（テストや、
+    # collect_run で囲っていない呼び出し）では空なので何も増えない。
+    entry.update(metrics.take_node())
     return {**out, "trace": prev + [entry]}
+
+
+def measured(name: str, fn):
+    """
+    ノードを計測でくるむ。ノード本体には手を入れない。
+
+    出口の _with_trace が take_node() で締めるので、ここでは入口の
+    印をつけるだけでよい。
+    """
+    def wrapped(state):
+        metrics.begin_node()
+        return fn(state)
+
+    wrapped.__name__ = getattr(fn, "__name__", name)
+    wrapped.__doc__ = getattr(fn, "__doc__", None)
+    return wrapped
 
 
 def _findings_section(findings: list) -> str:
@@ -143,8 +184,9 @@ def build_system_prompt(step_count: int = 0, max_steps: int = 10,
     どちらの局面でも要るもの（回答形式・制約・数値の書き写し）は常設する。
     """
     tool_names = get_tool_names()
+    web = web_access_enabled()
     workspace = build_workspace_context()
-    today = datetime.now().strftime("%Y年%m月%d日")
+    today = today_label()
     current_year = datetime.now().year
     current_month = datetime.now().month
     remaining = max_steps - step_count
@@ -190,14 +232,20 @@ def build_system_prompt(step_count: int = 0, max_steps: int = 10,
         "- write_file(path|content): ファイルに書く\n"
         "- list_directory(path): ディレクトリ一覧\n"
         "- run_shell(command): シェルコマンド実行（サンドボックス内。通信は遮断されている）\n"
-        "- fetch_url(url): URL取得\n"
-        "- web_search(query): Web検索\n"
-        "- suggest_keywords(query): キーワードのサジェスト取得\n"
+        + ("- fetch_url(url): URL取得\n"
+           "- web_search(query): Web検索\n"
+           "- suggest_keywords(query): キーワードのサジェスト取得\n" if web else "") +
         "- list_saved_tools(): 保存済みツール（Type1）の一覧\n"
         "- run_saved_tool(tool_id): 保存済みツールを実行\n\n"
     ]
 
-    parts += SECTIONS_SEARCH if not writing_phase else SECTIONS_WRITE
+    if web:
+        parts += SECTIONS_SEARCH if not writing_phase else SECTIONS_WRITE
+    else:
+        # 検索の手順を残すと、使えないツールを呼び続けてステップを使い切る
+        parts.append(SECTION_NO_WEB)
+        parts += [_SEARCH_2] if not writing_phase else \
+            [s for s in SECTIONS_WRITE if s is not _WRITE_1]
     parts.append(budget_section + "\n")
     parts.append(_findings_section(findings))
     parts.append(f"## 作業環境\n{workspace}\n\n")
@@ -221,34 +269,13 @@ MAX_RESULT_LEN = 1000
 
 def _parse_done(text: str) -> str:
     """
-    DONE の本文を取り出す。
+    DONE の本文を取り出す。実体は parsing.parse_done。
 
-    以前は `DONE:` をテキスト中のどこからでも拾っていたため、
-    「最終回答を『DONE: 』形式で再構成します」のように**書式そのものに
-    言及した文**にヒットし、本文が「」形式で再構成します…」から始まる
-    壊れた回答になっていた。しかも直前のフォーマット警告メッセージが
-    「'DONE: ' と書いてください」と指示しているため、モデルにその文言を
-    書かせて自分で踏む形になっていた。
-
-    そのため、まず行頭の DONE: だけを見る。あわせて、実際に頻出する
-    `ACTION: DONE` 形式もフォールバックとして受け付ける
-    （これを弾くと1ループ丸ごと無駄になるうえ、再試行でも同じ形式が
-     出てくることが実測で確認されている）。
+    この名前は既存の呼び出し元・テストが参照しているので残す。
+    規則そのものは parsing.py に一本化した（以前は行頭限定の厳密版と
+    `split("DONE:")` の素朴版が同じファイル内に併存していた）。
     """
-    m = re.search(r"^[ \t　]*DONE:[ \t　]*", text, re.MULTILINE)
-    if m:
-        content = text[m.end():].strip()
-        if content:
-            return content
-
-    m = re.search(r"^[ \t　]*ACTION:[ \t　]*DONE[ \t　]*$", text, re.MULTILINE)
-    if m:
-        rest = text[m.end():].strip()
-        rest = re.sub(r"^THOUGHT:[ \t　]*", "", rest)
-        if rest:
-            return rest
-
-    return ""
+    return parse_done(text)
 
 
 def parse_action(text: str) -> dict:
@@ -417,7 +444,7 @@ def _pending_result_nudge(state: dict) -> str:
     コード側から差し込む。既に「結果／実績／速報」で検索していれば何もしない。
     """
     warnings = pending_event_warnings(state.get("findings", []))
-    if not warnings:
+    if not warnings or not web_access_enabled():
         return ""
     done = " ".join(state.get("queries_done", []))
     if any(w in done for w in ("結果", "実績", "速報")):
@@ -840,26 +867,13 @@ def verify_tool_step(state: AgentState) -> AgentState:
 
 
 def _extract_done(history: list) -> str:
-    for entry in reversed(history):
-        if entry["role"] == "assistant" and "DONE:" in entry.get("content", ""):
-            return entry["content"].split("DONE:")[1].strip()
-    return ""
+    """最新の最終回答。実体は parsing.extract_done。"""
+    return extract_done(history)
 
 
 def _extract_previous_done(history: list) -> str:
-    """
-    1つ前の版の最終回答を返す。
-
-    訂正のたびに新しいDONEが積まれるので、直前の版と比べれば
-    「訂正の結果、正しい数値まで落ちた」ことを検出できる。
-    """
-    seen = 0
-    for entry in reversed(history or []):
-        if entry.get("role") == "assistant" and "DONE:" in entry.get("content", ""):
-            seen += 1
-            if seen == 2:
-                return entry["content"].split("DONE:")[1].strip()
-    return ""
+    """1つ前の版の最終回答。実体は parsing.extract_previous_done。"""
+    return extract_previous_done(history)
 
 
 def _diff_note(previous: str, current: str) -> str:
@@ -885,6 +899,36 @@ def _diff_note(previous: str, current: str) -> str:
     return " / ".join(parts)
 
 
+def _numeric_result(verdict: str, checked_text: str, issues: list = None,
+                    instruction: str = "", handled: str = "none") -> dict:
+    """
+    correct が出した数値照合の結果を、critic が読める形で state に載せる。
+
+    critic は同じ照合を再実行しない。以前は correct が numeric_checker を
+    直接呼び、その直後の critic も ALWAYS_ON_REVIEWERS 経由で同じ関数を
+    同じ入力に対して走らせていた（実測で2回・入力完全一致）。
+
+    二重実行は無駄なだけでなく、訂正予算の意味を壊していた。
+    `max_corrections` を使い切って correct が差し戻しを諦めたあとに、
+    critic が同じ機械指摘を再検出して react へ差し戻すため、
+    訂正の上限が critic 枠経由で迂回されていた。残ステップが尽きた
+    ケースでは、同じ指摘が verification_notes に2回積まれて
+    最終回答にも二重に出ていた。
+
+    handled:
+      "sent_back" - correct が差し戻しに使った（react で直させる）
+      "noted"     - 差し戻せず verification_notes に積んだ
+      "none"      - 指摘なし、または照合していない
+    """
+    return {
+        "verdict": verdict,
+        "issues": list(issues or []),
+        "instruction": instruction,
+        "checked_text": checked_text,
+        "handled": handled,
+    }
+
+
 def correct_step(state: AgentState) -> AgentState:
     """
     DONEの内容を機械チェックにかけ、数値の誤りがあれば訂正を差し戻す。
@@ -899,9 +943,23 @@ def correct_step(state: AgentState) -> AgentState:
     """
     done_content = _extract_done(state["history"])
     if not done_content:
-        return _with_trace(state, {**state, "status": "needs_revision"},
-            "correct", "スキップ", "critic",
+        return _with_trace(state, {
+            **state,
+            "status": "needs_revision",
+            "numeric_result": _numeric_result("SKIPPED", checked_text=""),
+        }, "correct", "スキップ", "critic",
             note="履歴にDONE本文が見つからない", skipped=True)
+
+    # 書き直した版に残る「先の回答を撤回します」を、照合の前に外す
+    if _extract_previous_done(state["history"]):
+        cleaned = strip_retractions(done_content)
+        if cleaned != done_content:
+            history = list(state["history"])
+            idx, _ = find_done_entry(history)
+            history[idx] = {**history[idx], "content": replace_done_body(
+                history[idx]["content"], cleaned)}
+            state = {**state, "history": history}
+            done_content = cleaned
 
     try:
         result = numeric_checker(
@@ -922,6 +980,9 @@ def correct_step(state: AgentState) -> AgentState:
             "status": "needs_revision",
             "verification_notes": state.get("verification_notes", [])
             + [f"数値の機械照合を実行できませんでした: {e}"],
+            "numeric_result": _numeric_result(
+                "ERROR", checked_text=done_content,
+                issues=[f"数値の機械照合を実行できませんでした: {e}"]),
         }
         return _with_trace(state, out, "correct", "照合の実行に失敗", "critic",
                            note=str(e)[:80])
@@ -969,6 +1030,7 @@ def correct_step(state: AgentState) -> AgentState:
             **state,
             "confirmed": confirmed,
             "status": "needs_revision",
+            "numeric_result": _numeric_result("OK", checked_text=done_content),
         }, "correct", "数値の機械照合: 問題なし", "critic", note=diff_note)
 
     # 差し戻せるかどうかは予算次第。差し戻せない場合でも検証は済んでいるので、
@@ -1009,19 +1071,28 @@ def correct_step(state: AgentState) -> AgentState:
         applied += restored
         new_history = list(state["history"])
         if applied:
-            for i in range(len(new_history) - 1, -1, -1):
-                entry = new_history[i]
-                if entry.get("role") == "assistant" and "DONE:" in entry.get("content", ""):
-                    head = entry["content"].split("DONE:")[0]
-                    new_history[i] = {"role": "assistant",
-                                      "content": f"{head}DONE: {fixed_text}"}
-                    break
+            # 書き戻し先は「本文を取り出したのと同じエントリ」でなければならない。
+            # 以前はここで独自に末尾から "DONE:" を含むエントリを探し、
+            # `split("DONE:")[0]` を head にしていた。本文より前に "DONE:"
+            # という文字列があると切りすぎ、差し替え後の DONE: が行頭に
+            # 来なくなって最終回答が空になる。parsing 側に寄せる。
+            idx, _ = find_done_entry(new_history)
+            if idx >= 0:
+                new_history[idx] = {
+                    "role": "assistant",
+                    "content": replace_done_body(new_history[idx]["content"], fixed_text),
+                }
         return _with_trace(state, {
             **state,
             "history": new_history,
             "confirmed": confirmed,
             "status": "needs_revision",
             "verification_notes": state.get("verification_notes", []) + issues + applied,
+            # 注記として処理済み。critic はこれを見て、同じ指摘を
+            # もう一度差し戻し・注記に積まない（handled="noted"）。
+            "numeric_result": _numeric_result(
+                "NEEDS_REVISION", checked_text=fixed_text, issues=issues,
+                instruction=instruction, handled="noted"),
         }, "correct", f"数値の問題を{len(issues)}件検出（差し戻せず）", "critic",
             note=f"訂正の予算切れ。機械的に{len(applied)}件だけ適用し、残りは注記に回す")
 
@@ -1041,7 +1112,7 @@ def correct_step(state: AgentState) -> AgentState:
             "これは候補ではありません。上の【置換候補】で足りない場合に、"
             "この中から該当するものを探してください。\n" + ledger + "\n----"
         )
-    feedback += "\n訂正した上で、再度DONEで最終回答を出してください。"
+    feedback += "\n訂正した上で、再度DONEで最終回答を出してください。" + REWRITE_RULE
 
     return _with_trace(state, {
         **state,
@@ -1050,6 +1121,9 @@ def correct_step(state: AgentState) -> AgentState:
         "confirmed": confirmed,
         "status": "running",
         "correction_count": state.get("correction_count", 0) + 1,
+        "numeric_result": _numeric_result(
+            "NEEDS_REVISION", checked_text=done_content, issues=issues,
+            instruction=instruction, handled="sent_back"),
     }, "correct", f"数値の問題を{len(issues)}件検出", "react",
         note="訂正を差し戻した" + (f" / {diff_note}" if diff_note else ""))
 
@@ -1062,11 +1136,7 @@ def critic_step(state: AgentState) -> AgentState:
             note=f"レビューの予算切れ（{state['critique_count']}/{state['max_critiques']}）",
             skipped=True)
 
-    done_content = ""
-    for entry in reversed(state["history"]):
-        if entry["role"] == "assistant" and "DONE:" in entry["content"]:
-            done_content = entry["content"].split("DONE:")[1].strip()
-            break
+    done_content = extract_done(state["history"])
 
     if not done_content:
         return _with_trace(state, {**state, "status": "done"},
@@ -1082,13 +1152,37 @@ def critic_step(state: AgentState) -> AgentState:
     remaining_steps = state["max_steps"] - state["step_count"]
     can_send_back = remaining_steps > 1
 
+    # 数値照合は correct が済ませている（critic への入口は correct からの
+    # 1本だけ）。ここでは再実行しない。
+    #
+    # ただし将来 react → critic のような辺が足されると、照合を一度も
+    # 通らずに確定してしまう。黙って素通りさせないための保険として、
+    # 結果が載っていなければここで1回だけ走らせる。正常な経路では
+    # 到達しない（構造テスト TestNumericCheckedOnce が見張る）。
+    fallback_numeric = []
+    if not state.get("numeric_result"):
+        try:
+            fallback_numeric = [numeric_checker(
+                output=done_content,
+                history=state["history"],
+                sources=state.get("sources", []),
+                findings=state.get("findings", []),
+                previous_output=_extract_previous_done(state["history"]),
+            )]
+        except Exception as e:
+            fallback_numeric = [{
+                "reviewer": "numeric_checker", "verdict": "OK",
+                "issues": [f"numeric_checker の実行に失敗しました（数値の機械照合は未実施）: {e}"],
+                "instruction": "", "raw": "",
+            }]
+
     try:
         reviewer_names = dispatch_reviewers(state["task"], done_content, output_type="auto")
     except Exception:
         reviewer_names = ["generic_reviewer"]
 
     code_for_review = state.get("generated_code", "")
-    review_results = run_reviewers(
+    review_results = fallback_numeric + run_reviewers(
         reviewer_names,
         task=state["task"],
         output=done_content,
@@ -1126,6 +1220,7 @@ def critic_step(state: AgentState) -> AgentState:
         feedback_content += f"- {issue}\n"
     if aggregated["instruction"]:
         feedback_content += f"\n## 指示\n{aggregated['instruction']}\n"
+    feedback_content += REWRITE_RULE
 
     new_history = state["history"] + [{
         "role": "result", "origin": ORIGIN_INTERNAL,
@@ -1181,10 +1276,10 @@ def route_after_critic(state: AgentState) -> str:
 
 
 workflow = StateGraph(AgentState)
-workflow.add_node("react", react_step)
-workflow.add_node("critic", critic_step)
-workflow.add_node("verify_tool", verify_tool_step)
-workflow.add_node("correct", correct_step)
+workflow.add_node("react", measured("react", react_step))
+workflow.add_node("critic", measured("critic", critic_step))
+workflow.add_node("verify_tool", measured("verify_tool", verify_tool_step))
+workflow.add_node("correct", measured("correct", correct_step))
 workflow.set_entry_point("react")
 workflow.add_conditional_edges(
     "react", route_after_react,

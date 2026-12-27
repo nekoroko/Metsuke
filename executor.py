@@ -8,13 +8,16 @@ from db import (
 )
 from sandbox import (
     execute_in_sandbox, build_sandbox_env, PROFILE_VERIFIED_TOOL,
+    HOST_WORKSPACE,
 )
 from state import make_initial_state  # noqa: F401  （外部から参照されている）
 import config
 import graphs
 import llm_profiles
+import metrics
 
-WORKSPACE = "/tmp/agent_workspace"
+# ホスト側の作業ディレクトリ（METSUKE_WORKSPACE で変えられる。sandbox.py 参照）
+WORKSPACE = HOST_WORKSPACE
 
 
 def _prepare_agent_run(exec_id: str, task_id: str, task_prompt: str,
@@ -49,38 +52,48 @@ def _agent_steps(agent_app, initial_state, profile):
     「今どのモデルか」を立てておく必要がある。3つの実行経路それぞれで
     with を書くと、どれか1つで書き漏らしたときに黙って既定のモデルで
     走ってしまう。回すところを1箇所に寄せる。
+
+    計測（metrics）も同じ理由でここに置く。3経路それぞれで囲うと、
+    どれか1つで書き漏らして「その経路だけトークンが0」になる。
     """
-    with config.use_profile(profile):
+    with config.use_profile(profile), metrics.collect_run():
         for step in agent_app.stream(initial_state):
             for node_name, state in step.items():
                 yield node_name, state
 
 
+def run_totals(final_state: dict = None) -> dict:
+    """
+    実行全体の合計。trace から足す。
+
+    集計器（collect_run のスコープ）は _agent_steps を抜けた時点で
+    畳まれているので、保存時には trace が唯一の情報源になる。
+    trace は毎ノード追記されるので、実行中の途中経過にも同じ関数が使える。
+    """
+    trace = (final_state or {}).get("trace") or []
+    keys = ("elapsed_ms", "llm_ms", "llm_calls", "llm_attempts",
+            "input_tokens", "output_tokens", "reasoning_tokens", "missing_usage")
+    out = {k: 0 for k in keys}
+    out["nodes"] = len(trace)
+    for entry in trace:
+        for k in keys:
+            value = entry.get(k)
+            if isinstance(value, int):
+                out[k] += value
+    out["tokens_reported"] = out["llm_calls"] > 0 and out["missing_usage"] == 0
+    return out
+
+
 def _extract_done_text(history: list) -> str:
     """
-    履歴から最終回答を取り出す。
+    履歴から最終回答を取り出す。実体は parsing.extract_done。
 
-    行頭の DONE: を優先し、無ければ ACTION: DONE 形式も受け付ける。
-    graph._parse_done と同じ規則にそろえてある。単純に "DONE:" を
-    split すると、書式そのものに言及した文にヒットして本文が壊れる。
+    以前はここに graph._parse_done と同じ規則を**コピー**していた。
+    片方だけ直す事故を避けるため parsing.py に一本化した。
     """
-    import re as _re
+    from parsing import extract_done
 
-    for entry in reversed(history):
-        if entry.get("role") != "assistant":
-            continue
-        content = entry.get("content", "")
-        m = _re.search(r"^[ \t　]*DONE:[ \t　]*", content, _re.MULTILINE)
-        if m:
-            body = content[m.end():].strip()
-            if body:
-                return body
-        m = _re.search(r"^[ \t　]*ACTION:[ \t　]*DONE[ \t　]*$", content, _re.MULTILINE)
-        if m:
-            body = _re.sub(r"^THOUGHT:[ \t　]*", "", content[m.end():].strip())
-            if body:
-                return body
-    return ""
+    return extract_done(history)
 
 
 def _append_verification_notes(text: str, notes: list) -> str:
@@ -109,7 +122,47 @@ def _finalize_result(final_state: dict) -> str:
     if not text:
         return ""
     text = _append_verification_notes(text, final_state.get("verification_notes", []))
+    text = _append_consulted_urls(text, final_state)
     return _stamp_result(text)
+
+
+# 末尾に並べる出典URLの上限
+CONSULTED_URLS_MAX = 8
+
+
+def consulted_urls(final_state: dict) -> list[tuple[str, str]]:
+    """
+    実行中に実際に見たURLを、(URL, 種別) で返す。本文を取得したものを先に並べる。
+
+    検索結果の「URL: …」の行は履歴に残っているのに、回答が「URLは確認
+    できなかった」と書いた実測がある。出典を書くのを書く側に任せず、
+    見たものを機械で残す。
+    """
+    import re as _re
+    from numeric import is_source_entry
+
+    fetched = [s.get("url", "") for s in final_state.get("sources", []) or []]
+    hits = []
+    for e in final_state.get("history", []) or []:
+        if not is_source_entry(e):
+            continue
+        hits += _re.findall(r"^URL:\s*(\S+)", e.get("content", "") or "", _re.MULTILINE)
+    out, seen = [], set()
+    for url, kind in [(u, "本文を取得") for u in fetched] + [(u, "検索結果") for u in hits]:
+        # 開けないもの（検索サイトの転送用の相対パス /go/v1/… など）は載せない
+        if url and url.startswith(("http://", "https://")) and url not in seen:
+            seen.add(url)
+            out.append((url, kind))
+    return out
+
+
+def _append_consulted_urls(text: str, final_state: dict) -> str:
+    """回答に書かれていない、実際に見たURLを末尾に並べる。"""
+    urls = [(u, k) for u, k in consulted_urls(final_state) if u not in text]
+    if not urls:
+        return text
+    lines = "\n".join(f"- {u}（{k}）" for u, k in urls[:CONSULTED_URLS_MAX])
+    return f"{text}\n\n**参照したページ（自動）**\n\n{lines}"
 
 
 def _stamp_result(text: str) -> str:
@@ -183,6 +236,7 @@ def run_agent(task_id: str, task_name: str, task_prompt: str,
             stdout=result_text,
             history=final_state["history"],
             trace=final_state.get("trace"),
+            metrics=run_totals(final_state),
         )
         return {"exec_id": exec_id, "status": final_state["status"],
                 "stdout": result_text, "stderr": ""}
@@ -255,7 +309,8 @@ def run_agent_background(exec_id: str, task_prompt: str, task_id: str = None,
         for _node_name, state in _agent_steps(agent_app, initial_state, profile):
             final_state = state
             # 各ステップごとにDBに進捗を保存
-            update_execution_progress(exec_id, state["history"], state.get("trace"))
+            update_execution_progress(exec_id, state["history"], state.get("trace"),
+                                      run_totals(state))
 
         if final_state is None:
             finish_execution(exec_id, "error", stderr="実行結果が空です")
@@ -273,6 +328,7 @@ def run_agent_background(exec_id: str, task_prompt: str, task_id: str = None,
             stdout=result_text,
             history=final_state["history"],
             trace=final_state.get("trace"),
+            metrics=run_totals(final_state),
         )
 
     except Exception as e:
@@ -387,6 +443,7 @@ def run_agent_streaming(task_id: str, task_name: str, task_prompt: str,
                 stdout=result_text,
                 history=final_state["history"],
                 trace=final_state.get("trace"),
+                metrics=run_totals(final_state),
             )
 
     except Exception as e:
