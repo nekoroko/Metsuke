@@ -153,6 +153,46 @@ METSUKE_SANDBOX=none HOST=0.0.0.0 python -m api
 - 「サンドボックスのファイルアクセス」の追加マウントは使われません（そのままのパスで読めるため）
 - VM のスナップショットを取っておき、壊れたら戻せるようにしておくことを勧めます
 
+## macOS で動かす場合
+
+macOS での Metsuke 本体の動作は**まだ確認していません**。分かっている注意点を書いておきます。
+
+### Podman
+
+[Podman Desktop](https://podman-desktop.io/downloads/macos) のインストーラーを使います。
+
+- **Intel Mac**: Homebrew の `podman` は Apple Silicon 専用になっていて入りません。
+  Podman 6 は Intel Mac に対応しておらず、Podman Desktop の Intel 版・Universal 版の
+  インストーラーには Podman 5 が同梱されます。この同梱は、上流の Podman 5.8 系の
+  サポートが終わる **2027年6月第2週ごろまで**の予定で、その間もセキュリティ修正と
+  重大なバグ修正だけです（[Podman Desktop のお知らせ](https://podman-desktop.io/blog/intel-mac-podman-6-transition)）。
+  Intel Mac は「お試し用」と考えるのが無難です
+- **Apple Silicon**: Podman 6 が入ります
+
+動作確認:
+
+```bash
+podman run --rm docker.io/library/python:3.12-slim python -c "print('podman ok')"
+```
+
+### 作業ディレクトリ
+
+macOS の Podman は VM（podman machine）の中で動くため、ホストの `/tmp/agent_workspace` が
+VM から見えず、マウントに失敗する可能性があります（未検証）。その場合は、VM と共有されている
+ホームディレクトリの下を指定してください。コンテナの中から見えるパスは変わりません。
+
+```bash
+mkdir -p ~/metsuke-workspace
+METSUKE_WORKSPACE=~/metsuke-workspace python -m api
+```
+
+### LLM
+
+[LM Studio は Intel Mac に対応していません](https://lmstudio.ai/docs/app/system-requirements)
+（Apple Silicon のみ）。Intel Mac では、別のマシンの推論サーバー（Windows の LM Studio など）に
+LAN 経由でつなぐか、クラウドの API を使ってください。LAN 経由の場合、推論サーバー側で
+「Serve on Local Network」などの設定が要ります。
+
 ## SearXNG（自前の検索サーバー）を使う
 
 [SearXNG](https://docs.searxng.org/) は自分で立てられる検索サーバーで、

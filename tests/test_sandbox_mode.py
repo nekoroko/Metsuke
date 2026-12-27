@@ -98,6 +98,45 @@ class TestDirectMode(unittest.TestCase):
             self.assertTrue(sandbox.ensure_sandbox_image()["ok"])
 
 
+class TestHostWorkspace(unittest.TestCase):
+    """METSUKE_WORKSPACE: ホスト側の作業ディレクトリだけを変え、コンテナ内のパスは変えない"""
+
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+        patcher = mock.patch.object(sandbox, "HOST_WORKSPACE", self.dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_podman_mounts_host_dir_at_container_path(self):
+        with mock.patch.dict(os.environ, {"METSUKE_SANDBOX": ""}), \
+             mock.patch.object(sandbox, "configured_mounts", return_value=[]):
+            argv = sandbox._build_podman_args(["true"], network=False,
+                                              writable_workspace=False, env={}, extra_mounts=[])
+        self.assertIn(f"{self.dir}:{sandbox.WORKSPACE}:ro", argv)
+
+    def test_code_file_is_written_to_host_dir(self):
+        seen = {}
+
+        def fake_run(argv, timeout, **kw):
+            seen["argv"] = argv
+            seen["files"] = os.listdir(self.dir)
+            return {"success": True, "stdout": "", "stderr": ""}
+
+        with mock.patch.dict(os.environ, {"METSUKE_SANDBOX": ""}), \
+             mock.patch.object(sandbox, "_run_in_container", side_effect=fake_run):
+            sandbox.execute_in_sandbox("print(1)")
+        self.assertEqual(len(seen["files"]), 1)
+        # コンテナ内からはコンテナ側のパスで呼ぶ
+        self.assertTrue(seen["argv"][1].startswith(sandbox.WORKSPACE + "/"))
+
+    def test_direct_mode_runs_in_host_dir(self):
+        with mock.patch.dict(os.environ, {"METSUKE_SANDBOX": "none"}):
+            r = sandbox.execute_in_sandbox("import os; print(os.getcwd())")
+        self.assertTrue(r["success"], r)
+        self.assertEqual(os.path.realpath(r["stdout"].strip()), os.path.realpath(self.dir))
+
+
 def _response(payload: dict):
     body = io.BytesIO(json.dumps(payload).encode("utf-8"))
     cm = mock.MagicMock()

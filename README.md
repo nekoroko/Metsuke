@@ -57,8 +57,15 @@ AIが書いたコードを、何で隔離して動かすかで4通りありま�
 | Windows + Podman Desktop | Podman（中で WSL2 を使う） | 中 | 未確認 |
 | VM のみ（Podman 無し） | VM | 小 | 未確認。`METSUKE_SANDBOX=none` で起動 |
 | Linux + Podman | Podman | 小 | 未確認 |
+| macOS + Podman Desktop | Podman（中で VM を使う） | 中 | 未確認。Intel Mac には注意点あり（下記） |
 
 LLM はどの構成でも、同じマシンでも別のマシン（推論サーバー）でも構いません。
+**Intel Mac の場合**: LM Studio は Intel Mac に対応していません（Apple Silicon のみ）。
+LLM は別のマシンの推論サーバー（Windows の LM Studio など）に LAN 経由でつなぐか、
+クラウドの API を使ってください。また、Podman 6 は Intel Mac に対応しておらず、
+Podman Desktop が Intel Mac 向けに Podman 5 を同梱するのは 2027年6月第2週ごろまでの予定です。
+Homebrew の `podman` は Intel Mac では入りません。詳しくは [docs/setup.md](docs/setup.md#macos-で動かす場合)。
+
 「VM のみ」は、VM そのものを使い捨ての隔離環境として扱う構成です。
 コンテナを使わない分、**通信の遮断やファイルの隔離が無くなる**ので、ホストのPCでは
 使わないでください（詳しくは [docs/setup.md](docs/setup.md#vm-のみで動かすpodman-無し)）。

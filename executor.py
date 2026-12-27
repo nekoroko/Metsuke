@@ -8,6 +8,7 @@ from db import (
 )
 from sandbox import (
     execute_in_sandbox, build_sandbox_env, PROFILE_VERIFIED_TOOL,
+    HOST_WORKSPACE,
 )
 from state import make_initial_state  # noqa: F401  （外部から参照されている）
 import config
@@ -15,7 +16,8 @@ import graphs
 import llm_profiles
 import metrics
 
-WORKSPACE = "/tmp/agent_workspace"
+# ホスト側の作業ディレクトリ（METSUKE_WORKSPACE で変えられる。sandbox.py 参照）
+WORKSPACE = HOST_WORKSPACE
 
 
 def _prepare_agent_run(exec_id: str, task_id: str, task_prompt: str,

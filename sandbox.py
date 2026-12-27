@@ -20,7 +20,16 @@ from paths import BASE_DIR, DB_PATH
 from tool_runtime import requirements_hash
 from settings_store import read_settings
 
+# コンテナの中から見た作業ディレクトリ。AIへの指示（ai_creator.py）もこのパスを前提にしている。
 WORKSPACE = "/tmp/agent_workspace"
+
+# ホスト側の作業ディレクトリ。既定はコンテナ内と同じパス。
+#
+# macOS の Podman は podman machine（VM）の中で動くため、ホストの /tmp が
+# VM から見えずにマウントに失敗する可能性がある（未検証）。その場合は
+# VM と共有されている場所（例: ~/metsuke-workspace）を METSUKE_WORKSPACE で
+# 指定する。コンテナ内のパスは変わらない。
+HOST_WORKSPACE = os.environ.get("METSUKE_WORKSPACE") or WORKSPACE
 
 # requirements-tools.txt のライブラリを同梱した専用イメージ（Containerfile参照）。
 # 素の python:3.12-slim だと pandas/requests/ddgs 等が入っておらず、
@@ -342,7 +351,7 @@ def _build_podman_args(container_argv: list, network: bool,
         args += ["--network", "none"]
 
     mode = "rw" if writable_workspace else "ro"
-    args += ["-v", f"{WORKSPACE}:{WORKSPACE}:{mode}{_MOUNT_LABEL}"]
+    args += ["-v", f"{HOST_WORKSPACE}:{WORKSPACE}:{mode}{_MOUNT_LABEL}"]
 
     # 設定された追加マウント + 呼び出し側が指定した分
     for host_path, container_path, mount_mode in configured_mounts() + list(extra_mounts or []):
@@ -368,7 +377,7 @@ def _direct_env(env: dict) -> dict:
     base = {
         "PATH": os.path.dirname(sys.executable) + os.pathsep
                 + os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-        "HOME": WORKSPACE,
+        "HOME": HOST_WORKSPACE,
         "LANG": os.environ.get("LANG", "C.UTF-8"),
         "PYTHONIOENCODING": "utf-8",
         "TMPDIR": "/tmp",
@@ -388,10 +397,14 @@ def _run_direct(container_argv: list, timeout: int, env: dict) -> dict:
     argv = list(container_argv)
     if argv and argv[0] == "python3":
         argv[0] = sys.executable
-    os.makedirs(WORKSPACE, exist_ok=True)
+    # コンテナ内のパスで組まれた引数を、ホスト側の作業ディレクトリに読み替える
+    if HOST_WORKSPACE != WORKSPACE:
+        argv = [HOST_WORKSPACE + a[len(WORKSPACE):] if a.startswith(WORKSPACE + "/") else a
+                for a in argv]
+    os.makedirs(HOST_WORKSPACE, exist_ok=True)
     try:
         result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
-                                cwd=WORKSPACE, env=_direct_env(env))
+                                cwd=HOST_WORKSPACE, env=_direct_env(env))
     except subprocess.TimeoutExpired:
         return {"success": False, "stdout": "", "stderr": f"タイムアウト（{timeout}秒）"}
     except FileNotFoundError as e:
@@ -497,12 +510,12 @@ def execute_in_sandbox(code: str, timeout: int = 60, network: bool = False,
          設定DBをマウントする代わりに、必要なキーだけをここで渡す。
     extra_mounts: [(ホストパス, コンテナ内パス, "ro"|"rw"), ...]
     """
-    os.makedirs(WORKSPACE, exist_ok=True)
+    os.makedirs(HOST_WORKSPACE, exist_ok=True)
 
     # 生成コードを一時ファイルに書き出す（ワークスペース経由でコンテナに渡す）
     with tempfile.NamedTemporaryFile(
         mode='w', suffix='.py', delete=False,
-        encoding='utf-8', dir=WORKSPACE
+        encoding='utf-8', dir=HOST_WORKSPACE
     ) as f:
         f.write(code)
         temp_filename = os.path.basename(f.name)
