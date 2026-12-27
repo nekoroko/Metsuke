@@ -2398,3 +2398,115 @@ class TestFetchPdf(unittest.TestCase):
         text = self._fetch(bytes(range(256)) * 20, "application/octet-stream")
         self.assertIn("読めませんでした", text)
         self.assertEqual(numeric.extract_numbers(text), [])
+
+
+class TestBirthsRerun20261227(unittest.TestCase):
+    """
+    2026-12-27 20:56 の出生数（再実行）。数字は正しいのに（出典未確認）が2つ付いた。
+
+    1. 検索結果の抜粋が「67 万1236 人」「68 万6173 人」と空白入りで、
+       「1236 人」「6173 人」と読んでいた。前年の 686,173人 が出典に無いことになった
+    2. 「-14,903 ÷ 686,173 ≈ -2.17%」と式を示した計算値（合っている）に印が付いた
+    出典の文面は言い換えてある（数値と空白の入り方だけを実測どおりにした）。
+    """
+
+    SRC = ("タイトル: 令和７年 人口動態統計（概数）\n"
+           "URL: https://example.com/a\n"
+           "概要: 令和７(2025)年の出生数は67 万1236 人で、前年の68 万6173 人より"
+           "1万4937 人減少した。確定数では671,270人、対前年 14,903人減。")
+
+    ANSWER = (
+        "- 2024年（令和6年）出生数：686,173人 [実績]\n"
+        "- 2025年（令和7年）出生数：671,270人 [実績]\n"
+        "- 増減数：-14,903人 [実績]\n"
+        "- 増減率：-14,903 ÷ 686,173 ≈ **-2.17%** [計算値]\n"
+    )
+
+    def setUp(self):
+        _stub_llm_modules()
+        from reviewers import numeric_checker
+        self.checker = numeric_checker
+        self.history = [{"role": "result", "content": self.SRC}]
+        self.findings = numeric.collect_from_text(self.SRC, source="web_search(x)")
+
+    def _issues(self, answer):
+        return self.checker(output=answer, history=self.history,
+                            findings=self.findings)["issues"]
+
+    def test_空白入りの数字を読む(self):
+        vals = [n["value"] for n in numeric.extract_numbers(self.SRC)]
+        self.assertIn(671236, vals)
+        self.assertIn(686173, vals)
+        self.assertNotIn(1236, vals)
+
+    def test_正しい回答に指摘が出ない(self):
+        self.assertEqual(self._issues(self.ANSWER), [])
+
+    def test_計算値に印を付けない(self):
+        fixed, _ = numeric.mechanical_fixes(self.ANSWER, self.findings, self.history)
+        self.assertNotIn(numeric.UNVERIFIED_MARK, fixed)
+
+    def test_計算が違えば指摘する(self):
+        issues = " ".join(self._issues("- 増減率：-14,903 ÷ 686,173 ≈ -2.50% [計算値]\n"))
+        self.assertIn("計算が合いません", issues)
+        self.assertIn("-2.17", issues)
+
+    def test_元の数字が出典に無い計算は通さない(self):
+        issues = " ".join(self._issues("- 増減率：-15,500 ÷ 686,173 ≈ -2.26% [計算値]\n"))
+        self.assertIn("-2.26%", issues)
+
+    def test_式の無い数字は今までどおり(self):
+        issues = " ".join(self._issues("- 増減率：-2.17% [実績]\n"))
+        self.assertIn("-2.17%", issues)
+
+
+class TestFetchDecoding(unittest.TestCase):
+
+    def test_ShiftJISのページを読む(self):
+        import tools
+        body = '<html><head><meta charset="Shift_JIS"></head><body>出生数は67万1236人</body></html>'
+        self.assertIn("出生数", tools.decode_body(body.encode("cp932"), "text/html"))
+
+    def test_ヘッダーの文字コードを使う(self):
+        import tools
+        body = "出生数は67万1236人".encode("euc-jp")
+        self.assertIn("出生数", tools.decode_body(body, "text/html; charset=EUC-JP"))
+
+    def test_文字コードの指定が無ければUTF8から試す(self):
+        import tools
+        self.assertIn("出生数", tools.decode_body("出生数".encode("utf-8"), ""))
+        self.assertIn("出生数", tools.decode_body("出生数".encode("cp932"), ""))
+
+
+class TestConsultedUrls(unittest.TestCase):
+    """検索で見たURLを「確認できなかった」と書いた（出生数）。見たURLは機械で残す"""
+
+    def setUp(self):
+        _stub_llm_modules()
+        import executor
+        self.executor = executor
+        self.state = {
+            "history": [
+                {"role": "result", "content": "タイトル: a\nURL: https://example.com/a\n概要: x\n---\n"
+                                               "タイトル: b\nURL: https://example.com/b.pdf\n概要: y"},
+                {"role": "result", "origin": "internal", "content": "URL: https://example.com/internal"},
+            ],
+            "sources": [{"url": "https://example.com/b.pdf", "excerpt": "..."}],
+        }
+
+    def test_見たURLを末尾に並べる(self):
+        out = self.executor._append_consulted_urls("本文", self.state)
+        self.assertIn("参照したページ（自動）", out)
+        self.assertIn("https://example.com/b.pdf（本文を取得）", out)
+        self.assertIn("https://example.com/a（検索結果）", out)
+        # 本文を取得したものが先
+        self.assertLess(out.index("b.pdf"), out.index("example.com/a（"))
+
+    def test_内部の指摘文のURLは出典にしない(self):
+        out = self.executor._append_consulted_urls("本文", self.state)
+        self.assertNotIn("internal", out)
+
+    def test_回答に書いてあるURLは重ねない(self):
+        out = self.executor._append_consulted_urls(
+            "出典: https://example.com/a と https://example.com/b.pdf", self.state)
+        self.assertNotIn("参照したページ", out)

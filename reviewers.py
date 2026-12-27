@@ -11,6 +11,7 @@ from numeric import (
     appears_verbatim, labeled_values, primary_label, TRUNCATION_MARK,
     candidate_suggestion, ohlc_values, matches_bare, source_texts, mask_urls,
     closing_date_issues, source_year_issues,
+    computations, computation_for, operand_supported,
 )
 
 
@@ -462,7 +463,22 @@ def numeric_checker(output: str, history: list = None, sources: list = None,
     # 時系列表から読み取れた価格。単位が無いので「存在するか」の判定にだけ使う
     bare = ohlc_values(src_texts)
     answer_labels = {lv["raw"]: primary_label(lv) for lv in labeled_values(ans)}
+    calcs = computations(ans)
+    for c in calcs:
+        if not c["ok"]:
+            shown = f"{c['expected']:.2f}{'%' if c['pct'] else ''}"
+            issues.append(
+                f"計算が合いません: 「{c['raw']}」。{c['a']} {c['op']} {c['b']} は"
+                f" 約{shown} です。計算し直してください。"
+            )
     for n in extract_numbers(ans):
+        # 式を示した計算値。元の数字が両方とも出典にあり、計算が合っていれば通す。
+        # 計算が合わないものは上で指摘済み
+        calc = computation_for(n, calcs)
+        if calc and (not calc["ok"] or (
+                operand_supported(calc["a"], candidates, src_texts)
+                and operand_supported(calc["b"], candidates, src_texts))):
+            continue
         # 抽出は完璧ではない。原文にその表記がそのまま出ているなら、
         # 「出典に無い」と断じない（実測で、原文にある売上高が却下された）
         # 向き（増・減）の分かる数字は、文字面の一致で通さない。

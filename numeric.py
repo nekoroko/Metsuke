@@ -35,10 +35,12 @@ _SIGN = r"[-−▲△+]|마이너스\s*|마이나스\s*"
 
 TOKEN_RE = re.compile(
     r"(?P<sign>" + _SIGN + r")?"
-    r"(?P<n1>\d[\d,]*(?:\.\d+)?)(?P<s1>兆|億|万|千|조|억|만|천)?"
+    # 検索結果の抜粋やPDFの文字起こしでは「67 万1236 人」のように、
+    # 数字と桁の文字の間に空白が1つ入ることがある（実測、出生数）
+    r"(?P<n1>\d[\d,]*(?:\.\d+)?)(?:[ \u3000]?(?P<s1>兆|億|万|千|조|억|만|천))?"
     # 「52兆5763億」「78조9680억」のような複合表記。新聞の「67万1236人」
     # 「6万245.04円」のように、下の桁に桁の文字が付かない書き方も読む
-    r"(?:(?<=[兆億万조억만])(?P<n2>\d[\d,]*(?:\.\d+)?)(?P<s2>億|万|억|만)?)?"
+    r"(?:(?<=[兆億万조억만])[ \u3000]?(?P<n2>\d[\d,]*(?:\.\d+)?)(?P<s2>億|万|억|만)?)?"
     r"\s*(?P<unit>" + _UNITS + r")"
 )
 
@@ -1294,8 +1296,16 @@ def mechanical_fixes(answer: str, findings: list, history: list = None) -> tuple
     # 数値の列挙はマスク済みテキストから行い、挿入は元テキストに対して行う。
     # マスクは長さを変えないので end の位置は両者で一致する。
     # タグ是正で長さが変わっている可能性があるので、ここで取り直す。
-    for n in sorted(extract_numbers(mask_urls(text)), key=lambda x: x["end"], reverse=True):
+    masked = mask_urls(text)
+    calcs = computations(masked)
+    src = source_texts(history)
+    for n in sorted(extract_numbers(masked), key=lambda x: x["end"], reverse=True):
         if matches_any(n, known):
+            continue
+        # 式を示した計算値で、計算が合い、元の数字が出典にあるもの
+        calc = computation_for(n, calcs)
+        if (calc and calc["ok"] and operand_supported(calc["a"], known, src)
+                and operand_supported(calc["b"], known, src)):
             continue
         # 「161円台」を「161円（出典未確認）台」と割らない
         end = n["end"] + (len(BAND_SUFFIX) if n.get("band") else 0)
@@ -1654,3 +1664,90 @@ def source_year_issues(answer: str, src_texts) -> list[dict]:
                     "source_years": sorted(hit_years),
                     "context": hits[0][1][0]["context"]})
     return out
+
+
+# ===== 式を示した計算値 =====
+#
+# 実測（出生数）: 回答が「-14,903 ÷ 686,173 ≈ -2.17%」と式を書き、計算も
+# 合っていたのに、-2.17% が出典に無いとして（出典未確認）が付いた。
+# 増減率のような計算値は出典に書かれていないのが普通なので、
+#   - 式が書いてある
+#   - 元の数字が両方とも出典で確認できる
+#   - 計算が合っている
+# の3つが揃えば、計算値として通す。計算が合わなければ指摘する。
+
+_CALC_NUM = r"[-−▲△+]?\d[\d,]*(?:\.\d+)?"
+CALC_RE = re.compile(
+    r"(?P<a>" + _CALC_NUM + r")\s*(?:人|円|件|ポイント)?\s*(?P<op>[÷/／×＊*])\s*"
+    r"(?P<b>" + _CALC_NUM + r")\s*(?:人|円|件|ポイント)?\s*"
+    r"(?:[×xX＊*]\s*100\s*)?"
+    r"(?P<eq>[=＝≈≒]|約)\s*(?:約\s*)?\**\s*"
+    r"(?P<c>" + _CALC_NUM + r")\s*(?P<pct>[%％])?"
+)
+
+
+def _calc_float(token: str) -> float:
+    t = token.replace(",", "").replace("−", "-")
+    if t[:1] in ("▲", "△"):
+        t = "-" + t[1:]
+    return float(t)
+
+
+def _decimals(token: str) -> int:
+    return len(token.split(".")[1]) if "." in token else 0
+
+
+def computations(text: str) -> list[dict]:
+    """
+    回答中の「A ÷ B ≈ C%」形式の計算を読み、合っているかを返す。
+
+    C の小数の桁で丸めた範囲に入れば合っているとみなす（-2.172% を -2.17% と書く）。
+    """
+    out = []
+    for m in CALC_RE.finditer(text or ""):
+        try:
+            a, b, c = (_calc_float(m.group(k)) for k in ("a", "b", "c"))
+        except ValueError:
+            continue
+        op = m.group("op")
+        if op in "÷/／":
+            if b == 0:
+                continue
+            v = a / b
+        else:
+            v = a * b
+        if m.group("pct"):
+            v *= 100
+        step = 10 ** -_decimals(m.group("c"))
+        ok = abs(v - c) <= step / 2 + 1e-9 or (c and abs(v - c) / abs(c) <= 0.005)
+        out.append({"a": m.group("a"), "b": m.group("b"), "op": op,
+                    "raw": m.group(0).strip(), "result": m.group("c") + (m.group("pct") or ""),
+                    "start": m.start("c"), "end": m.end(), "ok": bool(ok),
+                    "expected": v, "pct": bool(m.group("pct"))})
+    return out
+
+
+def operand_supported(token: str, known: list, src_texts) -> bool:
+    """計算の元の数字が出典にあるか。単位は問わず、大きさで照合する。"""
+    try:
+        v = abs(_calc_float(token))
+    except ValueError:
+        return False
+    for k in known or []:
+        if abs(abs(k["value"]) - v) <= max(1e-9, v * 1e-6):
+            return True
+    digits = token.lstrip("-−▲△+")
+    plain = digits.replace(",", "")
+    for t in _as_texts(src_texts):
+        t2 = (t or "").replace(",", "")
+        if re.search(r"(?<![\d.])" + re.escape(plain) + r"(?![\d])", t2):
+            return True
+    return False
+
+
+def computation_for(entry: dict, calcs: list) -> dict | None:
+    """回答の数値 entry が、どれかの計算の結果か。"""
+    for c in calcs:
+        if c["start"] <= entry["start"] < c["end"] or entry["start"] <= c["start"] < entry["end"]:
+            return c
+    return None

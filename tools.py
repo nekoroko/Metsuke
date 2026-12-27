@@ -146,6 +146,33 @@ def looks_binary(text: str) -> bool:
     return bad / len(head) > 0.05
 
 
+_CHARSET_RE = re.compile(rb"""charset\s*=\s*["']?([A-Za-z0-9_\-]+)""", re.IGNORECASE)
+
+
+def decode_body(body: bytes, content_type: str = "") -> str:
+    """
+    文字コードを決めて文字列にする。
+
+    以前は常に UTF-8 として読んでいた。官公庁などには Shift_JIS や EUC-JP の
+    ページが残っており、そのまま読むと文字化けして本文が読めない。
+    ヘッダー → HTML の meta → UTF-8 → cp932 / EUC-JP の順に試す。
+    """
+    candidates = []
+    for src in (content_type.encode("latin-1", "ignore"), body[:4096]):
+        m = _CHARSET_RE.search(src or b"")
+        if m:
+            candidates.append(m.group(1).decode("ascii", "ignore").lower())
+    candidates += ["utf-8", "cp932", "euc-jp"]
+    for enc in candidates:
+        enc = {"shift_jis": "cp932", "shift-jis": "cp932", "sjis": "cp932",
+               "x-sjis": "cp932", "windows-31j": "cp932"}.get(enc, enc)
+        try:
+            return body.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return body.decode("utf-8", errors="replace")
+
+
 def pdf_to_text(data: bytes) -> str:
     """PDF の本文を文字として取り出す。読めなければ、その旨を返す。"""
     try:
@@ -189,7 +216,7 @@ def fetch_url(url: str) -> str:
     if body[:5] == b"%PDF-" or "application/pdf" in ctype:
         text = pdf_to_text(body)
     else:
-        raw = body.decode("utf-8", errors="replace")
+        raw = decode_body(body, ctype)
         if looks_binary(raw):
             return "本文を読めませんでした（テキストではないファイルです）。"
         text = html_to_text(raw) if "<" in raw[:1000] else raw

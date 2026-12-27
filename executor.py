@@ -122,7 +122,46 @@ def _finalize_result(final_state: dict) -> str:
     if not text:
         return ""
     text = _append_verification_notes(text, final_state.get("verification_notes", []))
+    text = _append_consulted_urls(text, final_state)
     return _stamp_result(text)
+
+
+# 末尾に並べる出典URLの上限
+CONSULTED_URLS_MAX = 8
+
+
+def consulted_urls(final_state: dict) -> list[tuple[str, str]]:
+    """
+    実行中に実際に見たURLを、(URL, 種別) で返す。本文を取得したものを先に並べる。
+
+    検索結果の「URL: …」の行は履歴に残っているのに、回答が「URLは確認
+    できなかった」と書いた実測がある。出典を書くのを書く側に任せず、
+    見たものを機械で残す。
+    """
+    import re as _re
+    from numeric import is_source_entry
+
+    fetched = [s.get("url", "") for s in final_state.get("sources", []) or []]
+    hits = []
+    for e in final_state.get("history", []) or []:
+        if not is_source_entry(e):
+            continue
+        hits += _re.findall(r"^URL:\s*(\S+)", e.get("content", "") or "", _re.MULTILINE)
+    out, seen = [], set()
+    for url, kind in [(u, "本文を取得") for u in fetched] + [(u, "検索結果") for u in hits]:
+        if url and url not in seen:
+            seen.add(url)
+            out.append((url, kind))
+    return out
+
+
+def _append_consulted_urls(text: str, final_state: dict) -> str:
+    """回答に書かれていない、実際に見たURLを末尾に並べる。"""
+    urls = [(u, k) for u, k in consulted_urls(final_state) if u not in text]
+    if not urls:
+        return text
+    lines = "\n".join(f"- {u}（{k}）" for u, k in urls[:CONSULTED_URLS_MAX])
+    return f"{text}\n\n**参照したページ（自動）**\n\n{lines}"
 
 
 def _stamp_result(text: str) -> str:
