@@ -5,7 +5,7 @@
 
 import { Link, NavLink, useNavigate } from 'react-router-dom'
 import {
-  CalendarClock, CircleHelp, Clock, List, Package, Settings as SettingsIcon,
+  CalendarClock, CircleHelp, Clock, List, Settings as SettingsIcon,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 
@@ -16,7 +16,6 @@ import { Kicker, Progress, Tag } from './ui'
 const NAV = [
   { to: '/tasks', icon: List, ja: 'タスク', en: 'Tasks' },
   { to: '/runs', icon: Clock, ja: '実行履歴', en: 'Runs' },
-  { to: '/library', icon: Package, ja: 'ライブラリ', en: 'Library' },
   { to: '/schedules', icon: CalendarClock, ja: 'スケジュール', en: 'Schedules' },
   { to: '/settings/models', icon: SettingsIcon, ja: '設定', en: 'Settings' },
   { to: '/help/about', icon: CircleHelp, ja: 'ヘルプ', en: 'Help' },
@@ -33,7 +32,6 @@ export function Shell({ children }: { children: ReactNode }) {
   const counts: Record<string, number> = {
     '/tasks': (tools.data?.length ?? 0) + (tasks.data?.length ?? 0),
     '/runs': running.length,
-    '/library': tools.data?.length ?? 0,
   }
 
   return (

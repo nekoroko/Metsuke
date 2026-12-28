@@ -1,10 +1,10 @@
-// src/pages/Library.tsx — ツール（Type1）のコード編集・プレビュー・AI生成/修正。
+// src/pages/ToolDetail.tsx — ツール（Type1）の作成・編集・プレビュー・AI生成/修正。
 //
-// Streamlit 版の「ツール作成」タブと同じことができること（受け入れ条件 §11）。
+// タスク一覧の「新規タスク › ツール」と「編集」から開く。
 // 生成と修正は SSE で流れてくるので、途中経過をそのまま出す。
 
 import { useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Play, Sparkles, Trash2, Wrench } from 'lucide-react'
 
 import { api, streamPost } from '../api/client'
@@ -12,93 +12,60 @@ import { keys, useAgentTasks, useInvalidate, useTools } from '../api/hooks'
 import type { Tool } from '../api/types'
 import { Empty, Kicker, StatusTag, Tag } from '../components/ui'
 
-export function LibraryPage() {
-  const [params, setParams] = useSearchParams()
+export function ToolDetailPage({ isNew = false }: { isNew?: boolean } = {}) {
+  const { toolId } = useParams<{ toolId: string }>()
+  const navigate = useNavigate()
   const tools = useTools()
-  const tasks = useAgentTasks()
-  const invalidate = useInvalidate()
 
-  const selectedId = params.get('tool')
-  const selected = (tools.data ?? []).find((t) => t.id === selectedId)
+  const tool = isNew ? undefined : (tools.data ?? []).find((t) => t.id === toolId)
+
+  if (!isNew && tools.isLoading) return <div className="page-body">読み込み中…</div>
+  if (!isNew && !tool) return <Empty message="このツールは見つかりませんでした。" />
 
   return (
     <>
       <header className="page-header">
         <div>
-          <div className="kicker">Library</div>
-          <h2 className="page-title">ライブラリ</h2>
-        </div>
-        <div className="page-header-actions">
-          <button
-            className="btn btn-secondary"
-            onClick={() => {
-              params.delete('tool')
-              params.set('new', '1')
-              setParams(params)
-            }}
-          >
-            ＋ 新規ツール
-          </button>
+          <div className="kicker">Tool</div>
+          <h2 className="page-title">{tool ? tool.name : '新しいツール'}</h2>
         </div>
       </header>
 
       <div className="page-body">
-        {params.get('new') === '1' || !selected ? (
-          <Creator
-            onCreated={(id) => {
-              invalidate(keys.tools)
-              params.delete('new')
-              params.set('tool', id)
-              setParams(params)
-            }}
-          />
-        ) : null}
-
-        {selected && <ToolEditor tool={selected} onChanged={() => invalidate(keys.tools)} />}
-
-        <div style={{ marginTop: 32 }}>
-          <Kicker>保存済みツール / Saved</Kicker>
-          {(tools.data ?? []).length === 0 ? (
-            <Empty message="まだツールがありません。" />
-          ) : (
-            <table className="grid" style={{ marginTop: 8 }}>
-              <thead>
-                <tr><th>名前</th><th>状態</th><th>使っているタスク</th><th /></tr>
-              </thead>
-              <tbody>
-                {(tools.data ?? []).map((t) => {
-                  const users = (tasks.data ?? []).filter((a) => a.allowed_tool_ids.includes(t.id))
-                  return (
-                    <tr key={t.id}>
-                      <td>
-                        <div className="cell-name">{t.name}</div>
-                        <div className="cell-sub">{t.description}</div>
-                      </td>
-                      <td className="cell-nowrap"><StatusTag status={t.status} /></td>
-                      <td className="cell-sub">{users.map((u) => u.name).join('、') || '—'}</td>
-                      <td>
-                        <div className="row-actions">
-                          <button
-                            className="btn btn-secondary btn-sm"
-                            onClick={() => {
-                              params.delete('new')
-                              params.set('tool', t.id)
-                              setParams(params)
-                            }}
-                          >
-                            開く
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
+        {tool ? (
+          <>
+            <ToolEditor tool={tool} onDeleted={() => navigate('/tasks')} />
+            <UsedBy toolId={tool.id} />
+          </>
+        ) : (
+          <Creator onCreated={(id) => navigate(`/tasks/tools/${id}`, { replace: true })} />
+        )}
       </div>
     </>
+  )
+}
+
+/** 以前の「ライブラリ」のURLを、対応する画面へ送る。 */
+export function LibraryRedirect() {
+  const [params] = useSearchParams()
+  const id = params.get('tool')
+  if (id) return <Navigate to={`/tasks/tools/${id}`} replace />
+  return <Navigate to={params.get('new') === '1' ? '/tasks/new/tool' : '/tasks'} replace />
+}
+
+/** このツールを使えるようにしてあるエージェント。消す前に影響が分かるように出す。 */
+function UsedBy({ toolId }: { toolId: string }) {
+  const tasks = useAgentTasks()
+  const users = (tasks.data ?? []).filter((a) => a.allowed_tool_ids.includes(toolId))
+  return (
+    <div style={{ marginTop: 32 }}>
+      <Kicker>使っているタスク / Used by</Kicker>
+      <div className="row" style={{ marginTop: 8, flexWrap: 'wrap', fontSize: 13 }}>
+        {users.length === 0
+          ? 'このツールを使うエージェントはありません。'
+          : users.map((u) => <Link key={u.id} to={`/tasks/${u.id}`}>🧠 {u.name}</Link>)}
+      </div>
+    </div>
   )
 }
 
@@ -195,10 +162,10 @@ function Creator({ onCreated }: { onCreated: (id: string) => void }) {
 }
 
 function ToolEditor({
-  tool, onChanged, onCreated,
+  tool, onDeleted, onCreated,
 }: {
   tool: Tool
-  onChanged?: () => void
+  onDeleted?: () => void
   onCreated?: (id: string) => void
 }) {
   const invalidate = useInvalidate()
@@ -269,11 +236,10 @@ function ToolEditor({
     }
     await api.tools.update(tool.id, { name, description, code, status })
     invalidate(keys.tools)
-    onChanged?.()
   }
 
   return (
-    <div style={{ marginTop: 20, borderTop: '2px solid var(--color-divider)', paddingTop: 16 }}>
+    <div style={tool.id ? undefined : { marginTop: 20, borderTop: '2px solid var(--color-divider)', paddingTop: 16 }}>
       <div className="row" style={{ justifyContent: 'space-between' }}>
         <Kicker>{tool.id ? 'ツールを編集' : '生成されたコード'}</Kicker>
         {tool.id && <StatusTag status={tool.status} />}
@@ -315,7 +281,7 @@ function ToolEditor({
               onClick={async () => {
                 await api.tools.remove(tool.id)
                 invalidate(keys.tools)
-                onChanged?.()
+                onDeleted?.()
               }}
             >
               <Trash2 size={12} />

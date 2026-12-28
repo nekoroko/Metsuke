@@ -7,13 +7,14 @@ import { pageTitle } from './brand'
 import { Launcher } from './components/Launcher'
 import { Shell } from './components/Shell'
 import { HelpPage } from './pages/Help'
-import { LibraryPage } from './pages/Library'
+import { NewTaskPage } from './pages/NewTask'
 import { RunDetailPage } from './pages/RunDetail'
 import { RunsPage } from './pages/Runs'
 import { SchedulesPage } from './pages/Schedules'
 import { SettingsPage } from './pages/Settings'
 import { TaskDetailPage } from './pages/TaskDetail'
 import { TasksPage } from './pages/Tasks'
+import { LibraryRedirect, ToolDetailPage } from './pages/ToolDetail'
 
 export function App() {
   const [launcherOpen, setLauncherOpen] = useState(false)
@@ -42,11 +43,15 @@ export function App() {
           <Route path="/" element={<Navigate to="/tasks" replace />} />
           <Route path="/tasks" element={<TasksPage onOpenLauncher={() => setLauncherOpen(true)} />} />
           {/* :taskId より前に置く。後ろだと "new" がIDとして解釈される */}
-          <Route path="/tasks/new" element={<TaskDetailPage isNew />} />
+          <Route path="/tasks/new" element={<NewTaskPage />} />
+          <Route path="/tasks/new/agent" element={<TaskDetailPage isNew />} />
+          <Route path="/tasks/new/tool" element={<ToolDetailPage isNew />} />
+          <Route path="/tasks/tools/:toolId" element={<ToolDetailPage />} />
           <Route path="/tasks/:taskId" element={<TaskDetailPage />} />
           <Route path="/runs" element={<RunsPage />} />
           <Route path="/runs/:execId" element={<RunDetailPage />} />
-          <Route path="/library" element={<LibraryPage />} />
+          {/* 以前のブックマーク用。画面は「タスク」にまとめた */}
+          <Route path="/library" element={<LibraryRedirect />} />
           <Route path="/schedules" element={<SchedulesPage />} />
           <Route path="/settings" element={<Navigate to="/settings/models" replace />} />
           <Route path="/settings/:section" element={<SettingsPage />} />

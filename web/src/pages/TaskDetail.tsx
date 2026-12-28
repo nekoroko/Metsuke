@@ -86,7 +86,7 @@ export function TaskDetailPage({ isNew = false }: { isNew?: boolean } = {}) {
       <header className="page-header">
         <div>
           <div className="kicker">Agent Task</div>
-          <h2 className="page-title">{isNew ? '新しいタスク' : task!.name}</h2>
+          <h2 className="page-title">{isNew ? '新しいエージェント' : task!.name}</h2>
         </div>
         <div className="page-header-actions">
           {saved && <Tag kind="neutral">保存しました</Tag>}

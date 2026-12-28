@@ -135,10 +135,10 @@ export function TasksPage({ onOpenLauncher }: { onOpenLauncher: () => void }) {
               + 'ツールは決まった処理を書いたコードです。'}
           action={
             <div className="row">
-              <button className="btn btn-primary" onClick={() => navigate('/tasks/new')}>
+              <button className="btn btn-primary" onClick={() => navigate('/tasks/new/agent')}>
                 ＋ エージェントタスクを作る
               </button>
-              <button className="btn btn-secondary" onClick={() => navigate('/library')}>
+              <button className="btn btn-secondary" onClick={() => navigate('/tasks/new/tool')}>
                 🔧 ツールを作る
               </button>
             </div>
@@ -187,7 +187,7 @@ export function TasksPage({ onOpenLauncher }: { onOpenLauncher: () => void }) {
                         </button>
                         <button
                           className="btn btn-secondary btn-sm"
-                          onClick={() => navigate(t.kind === 'agent' ? `/tasks/${t.id}` : `/library?tool=${t.id}`)}
+                          onClick={() => navigate(t.kind === 'agent' ? `/tasks/${t.id}` : `/tasks/tools/${t.id}`)}
                         >
                           編集
                         </button>
@@ -231,7 +231,7 @@ export function TasksPage({ onOpenLauncher }: { onOpenLauncher: () => void }) {
                     </button>
                     <button
                       className="btn btn-secondary btn-sm"
-                      onClick={() => navigate(t.kind === 'agent' ? `/tasks/${t.id}` : `/library?tool=${t.id}`)}
+                      onClick={() => navigate(t.kind === 'agent' ? `/tasks/${t.id}` : `/tasks/tools/${t.id}`)}
                     >
                       編集
                     </button>
