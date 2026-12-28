@@ -166,7 +166,7 @@ AI生成コードが実行時に依存を増やせるということは、AI自�
   web/            React SPA（Vite + TypeScript）
     src/api/        HTTPクライアント・型・TanStack Query
     src/components/ シェル・⌘Kランチャー・共通部品
-    src/pages/      タスク／実行詳細／ライブラリ／スケジュール／設定
+    src/pages/      タスク／ツールの作成・編集／実行詳細／スケジュール／設定
     src/styles/     Modernist のトークン（modernist.css）＋画面固有CSS
   app_streamlit.py 旧UIのエントリ（移行期の比較用に残している）
   ui/
